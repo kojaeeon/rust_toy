@@ -7,6 +7,11 @@ initial_lines = 200
 poll_ms = 200
 wrap = false
 
+[highlight]
+enabled = true
+packages = ["com.example"] # replace with your Java package(s)
+keywords = ["Connection reset", "Connection closed", "Read timed out", "Connection refused"]
+
 [[sources]]
 name = "example"
 path = "./logs/application.log" # relative to this TOML file

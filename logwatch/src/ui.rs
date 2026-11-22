@@ -31,45 +31,6 @@ fn level_color(level: Level) -> Color {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inline_xml_styles_tags_and_multiline_attributes_without_changing_text() {
-        let input =
-            "VALUES ('<Dataset\n id=\"result\"><Row>SELECT</Row></Dataset>')\nWHERE id < 100";
-        let lines = highlighted(input);
-        let text = lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(text, input);
-        let spans: Vec<_> = lines.iter().flat_map(|line| &line.spans).collect();
-        for (token, color) in [
-            ("VALUES ", ACCENT),
-            ("<Dataset", Color::LightMagenta),
-            ("id", Color::Yellow),
-            ("\"result\"", Color::LightGreen),
-            ("SELECT", Color::White),
-            ("</Dataset>", Color::LightMagenta),
-            ("< ", Color::White),
-        ] {
-            assert!(
-                spans
-                    .iter()
-                    .any(|span| span.content == token && span.style.fg == Some(color)),
-                "missing expected style for {token:?}"
-            );
-        }
-    }
-}
 fn kind_color(kind: Kind) -> Color {
     match kind {
         Kind::Java => Color::LightBlue,
@@ -100,12 +61,7 @@ static XML_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
 
 fn plain_spans(text: &str, spans: &mut Vec<Span<'static>>) {
     let trimmed = text.trim_start();
-    let color = if trimmed.starts_with("at ")
-        || trimmed.starts_with("Caused by:")
-        || trimmed.contains("Exception:")
-    {
-        Color::LightRed
-    } else if ["Parameters:", "Elapsed:", "Rows:"]
+    let color = if ["Parameters:", "Elapsed:", "Rows:"]
         .iter()
         .any(|p| trimmed.starts_with(p))
     {
@@ -288,10 +244,10 @@ pub fn draw(frame: &mut Frame, app: &mut App, state: &mut ListState) {
                         Style::default().fg(kind_color(Kind::Xml)),
                     ),
                 ]),
-                Line::styled(
+                app.highlighter.apply(Line::styled(
                     format!("  {}", safe(&e.message)),
                     Style::default().fg(MUTED),
-                ),
+                )),
             ]))
         })
         .collect();
@@ -353,7 +309,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, state: &mut ListState) {
         lines.push(Line::raw(""));
     }
     if !app.detail.is_empty() {
-        lines.extend(highlighted(&app.detail));
+        lines.extend(
+            highlighted(&app.detail)
+                .into_iter()
+                .map(|line| app.highlighter.apply(line)),
+        );
     }
     let text = Text::from(lines);
     // 테두리 2칸을 뺀 내부 크기에서 줄바꿈 후 줄 수를 계산한다.
@@ -411,5 +371,45 @@ pub fn draw(frame: &mut Frame, app: &mut App, state: &mut ListState) {
         frame.render_widget(Clear, popup);
         frame.render_widget(Paragraph::new("↑/↓ or j/k: select event; disables follow\nHome / End: oldest / newest (resume follow)\nTab: switch list / detail focus\nDetail: ↑↓ scroll, ←→ horizontal, PgUp/PgDn page, Home/End first/last\n/: edit search (case-insensitive, full raw event)\nEnter/Esc: finish search; Ctrl+U: clear while editing\nEsc outside search: clear search and request filter\nf: ALL → INFO+ → WARN+ → ERROR\nt: ALL → JAVA → SQL → XML (includes SQL with XML)\nr: filter by selected request/trace ID; press again to clear\nSpace: follow latest on/off (ingestion always continues)\nv: formatted / raw; x: XML only; y: copy detail; w: wrap; l: right / bottom layout\nq or Ctrl+C: quit\n\nRaw bytes decoded by configured encoding. XML folding is not yet supported.\nPress any key to close.")
             .block(border(" Keys ".into(), true)).wrap(Wrap { trim: false }), popup);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_xml_styles_tags_and_multiline_attributes_without_changing_text() {
+        let input =
+            "VALUES ('<Dataset\n id=\"result\"><Row>SELECT</Row></Dataset>')\nWHERE id < 100";
+        let lines = highlighted(input);
+        let text = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text, input);
+        let spans: Vec<_> = lines.iter().flat_map(|line| &line.spans).collect();
+        for (token, color) in [
+            ("VALUES ", ACCENT),
+            ("<Dataset", Color::LightMagenta),
+            ("id", Color::Yellow),
+            ("\"result\"", Color::LightGreen),
+            ("SELECT", Color::White),
+            ("</Dataset>", Color::LightMagenta),
+            ("< ", Color::White),
+        ] {
+            assert!(
+                spans
+                    .iter()
+                    .any(|span| span.content == token && span.style.fg == Some(color)),
+                "missing expected style for {token:?}"
+            );
+        }
     }
 }

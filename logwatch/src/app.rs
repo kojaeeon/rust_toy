@@ -4,6 +4,7 @@ use crate::{
     clipboard,
     config::Viewer,
     format,
+    highlight::Highlighter,
     parser::{Kind, Level, Parser},
     tail::Tail,
 };
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 
 // Parser는 이벤트 저장, Tail은 파일 읽기, App은 사용자가 보는 상태를 맡는다.
 pub struct App {
+    pub highlighter: Highlighter,
     pub parser: Parser,
     pub tail: Tail,
     pub path: String,
@@ -43,6 +45,7 @@ pub struct App {
 impl App {
     pub fn new(parser: Parser, tail: Tail, path: String, viewer: &Viewer) -> Self {
         let mut app = Self {
+            highlighter: Highlighter::default(),
             parser,
             tail,
             path,

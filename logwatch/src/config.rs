@@ -13,6 +13,29 @@ use std::{
 pub struct Config {
     pub viewer: Viewer,
     pub sources: Vec<Source>,
+    pub highlight: HighlightConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HighlightConfig {
+    pub enabled: bool,
+    pub packages: Vec<String>,
+    pub keywords: Vec<String>,
+}
+impl Default for HighlightConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            packages: vec![],
+            keywords: vec![
+                "Connection reset".into(),
+                "Connection closed".into(),
+                "Read timed out".into(),
+                "Connection refused".into(),
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

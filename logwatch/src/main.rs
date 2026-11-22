@@ -6,6 +6,7 @@ use clap::Parser as ClapParser;
 use logwatch::{
     app::App,
     config::{Config, Source},
+    highlight::Highlighter,
     parser::Parser,
     tail::Tail,
 };
@@ -38,6 +39,7 @@ fn main() -> Result<()> {
             .unwrap_or(std::path::Path::new("logwatch.toml")),
         args.config.is_some(),
     )?;
+    let highlighter = Highlighter::new(&config.highlight)?;
     // --source가 있으면 이름으로 선택하고, 생략하면 첫 설정 또는 기본값을 소유한다.
     let source = if let Some(name) = &args.source {
         config
@@ -94,6 +96,7 @@ fn main() -> Result<()> {
         bail!("Run in an interactive terminal (ezTerm / PowerShell), or use --dump")
     }
     let mut app = App::new(parser, tail, path.display().to_string(), &config.viewer);
+    app.highlighter = highlighter;
     // ratatui가 터미널을 초기화·복원하고, 클로저가 그 사이의 App 실행을 담당한다.
     ratatui::run(|terminal| app.run(terminal, config.viewer.poll_ms))
 }
