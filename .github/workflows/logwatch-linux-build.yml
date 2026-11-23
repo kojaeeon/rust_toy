@@ -1,0 +1,43 @@
+name: Build Logwatch Linux x64
+on:
+  push:
+    branches: [codex/logwatch-linux-build-ee205d7]
+    paths: [.github/workflows/logwatch-linux-build.yml]
+  pull_request:
+    paths: [.github/workflows/logwatch-linux-build.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: logwatch
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux musl target
+        run: rustup target add x86_64-unknown-linux-musl
+      - name: Test and build
+        run: |
+          cargo test --locked
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Verify and package
+        run: |
+          bin=target/x86_64-unknown-linux-musl/release/logwatch
+          file "$bin"
+          if readelf -l "$bin" | grep -q INTERP; then exit 1; fi
+          "$bin" --version
+          "$bin" --dump logs/application.log > /tmp/logwatch-smoke.log
+          test -s /tmp/logwatch-smoke.log
+          mkdir -p dist/stage
+          install -m 755 "$bin" dist/stage/logwatch
+          cp README.md logwatch.toml dist/stage/
+          mkdir -p dist/stage/logs
+          cp logs/application.log dist/stage/logs/
+          tar -C dist/stage -czf dist/logwatch-0.1.4-linux-x64-portable.tar.gz logwatch README.md logwatch.toml logs
+          cd dist
+          sha256sum logwatch-0.1.4-linux-x64-portable.tar.gz > logwatch-0.1.4-linux-x64-portable.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: logwatch-linux-x64
+          path: logwatch/dist/*.tar.gz*
