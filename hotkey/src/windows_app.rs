@@ -2,6 +2,7 @@
 
 use crate::config::{self, Action, Binding, ALT, CTRL, SHIFT, WIN};
 use crate::tray_icon::TrayIcon;
+use crate::registrations::Registrations;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -23,6 +24,8 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 const SEND_TIMER: usize = 1;
 const EDIT: usize = 1;
 const EXIT: usize = 2;
+const RELOAD: usize = 3;
+const TOGGLE_PAUSE: usize = 4;
 const MODIFIERS: [(u32, u16); 4] = [
     (CTRL, VK_CONTROL),
     (ALT, VK_MENU),
@@ -41,6 +44,8 @@ struct Pending {
 struct State {
     bindings: Vec<Binding>,
     icon: TrayIcon,
+    hotkeys: Registrations,
+    paused: bool,
     config_path: PathBuf,
     pending: Option<Pending>,
     taskbar_created: u32,
@@ -79,6 +84,8 @@ pub fn run() -> Result<(), String> {
     let mut state = State {
         bindings: settings.bindings,
         icon,
+        hotkeys: Registrations::default(),
+        paused: false,
         config_path,
         pending: None,
         taskbar_created: 0,
@@ -117,27 +124,12 @@ unsafe fn run_window(state: &mut State) -> Result<(), String> {
         return Err(last_error("Cannot create the tray window"));
     }
 
-    // 등록 개수를 별도로 추적한다. 클로저 안에서 오류로 반환해도 바깥에서 성공분을 정리한다.
-    let mut registered = 0;
     let result = (|| {
-        for binding in &state.bindings {
-            let id = registered + 1;
-            if RegisterHotKey(
-                window,
-                id,
-                // 키를 계속 누를 때 반복 WM_HOTKEY가 발생하는 것을 막는다.
-                binding.chord.modifiers | MOD_NOREPEAT,
-                u32::from(binding.chord.key),
-            ) == 0
-            {
-                return Err(last_error(&format!("Cannot register {}", binding.name)));
-            }
-            registered = id;
-        }
+        register_bindings(window, &mut state.hotkeys, &state.bindings)?;
         state.taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         // Win32 콜백에 Rust 상태를 넘기는 연결점. 수명 관리는 Rust 쪽에서 책임진다.
         SetWindowLongPtrW(window, GWLP_USERDATA, state as *mut State as isize);
-        if !tray_icon(window, NIM_ADD, &state.icon) {
+        if !tray_icon(window, NIM_ADD, &state.icon, state.paused) {
             return Err("Cannot add the notification area icon.".into());
         }
         let mut message: MSG = zeroed();
@@ -156,16 +148,14 @@ unsafe fn run_window(state: &mut State) -> Result<(), String> {
     })();
 
     // 정상 종료, 등록 중 실패, 메시지 루프 실패가 이 정리 경로를 공유한다.
-    for id in 1..=registered {
-        UnregisterHotKey(window, id);
-    }
+    state.hotkeys.clear(|id| { UnregisterHotKey(window, id); });
     SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-    tray_icon(window, NIM_DELETE, &state.icon);
+    tray_icon(window, NIM_DELETE, &state.icon, state.paused);
     DestroyWindow(window);
     result
 }
 
-unsafe fn tray_icon(window: HWND, operation: u32, icon: &TrayIcon) -> bool {
+unsafe fn tray_icon(window: HWND, operation: u32, icon: &TrayIcon, paused: bool) -> bool {
     // 셸은 cbSize로 구조체 크기를 확인하고 창 핸들과 아이콘 ID의 쌍으로 아이콘을 식별한다.
     let mut data: NOTIFYICONDATAW = zeroed();
     data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -174,7 +164,7 @@ unsafe fn tray_icon(window: HWND, operation: u32, icon: &TrayIcon) -> bool {
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = TRAY_MESSAGE;
     data.hIcon = icon.handle();
-    let tip = wide("Hotkeys");
+    let tip = wide(if paused { "Hotkeys — Paused" } else { "Hotkeys — Active" });
     data.szTip[..tip.len()].copy_from_slice(&tip);
     Shell_NotifyIconW(operation, &data) != 0
 }
@@ -194,10 +184,8 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_HOTKEY => {
             // 등록 ID는 1부터, Vec 인덱스는 0부터다. 잘못된 ID는 범위 검사로 걸러낸다.
-            if let Some(index) = wparam
-                .checked_sub(1)
-                .filter(|id| *id < state.bindings.len())
-            {
+            if state.paused { return 0; }
+            if let Some(index) = state.hotkeys.index(wparam) {
                 if let Action::Launch(exe) = &state.bindings[index].action {
                     if let Err(error) = launch_command(exe, &state.config_path)
                         .and_then(|mut command| command.spawn())
@@ -237,14 +225,37 @@ unsafe extern "system" fn window_proc(
             }
         }
         TRAY_MESSAGE if lparam as u32 == WM_RBUTTONUP || lparam as u32 == WM_CONTEXTMENU => {
-            // 메뉴 안의 중첩 메시지 루프가 콜백을 다시 부를 수 있어 경로를 소유 값으로 넘긴다.
-            let config_path = state.config_path.clone();
-            show_tray_menu(window, config_path);
+            // TrackPopupMenu가 중첩 메시지를 처리하는 동안 State를 빌리지 않는다.
+            let paused = state.paused;
+            show_tray_menu(window, paused);
+        }
+        WM_COMMAND => {
+            match wparam & 0xffff {
+                EDIT => {
+                    let path = state.config_path.clone();
+                    open_settings(window, path);
+                }
+                RELOAD => {
+                    // 오류/경고 대화상자는 State의 변경 작업을 마친 뒤 표시한다.
+                    let result = reload_settings(window, state);
+                    match result {
+                        Ok(Some(warning)) => show_error(&warning),
+                        Err(error) => show_error(&error),
+                        _ => {}
+                    }
+                }
+                TOGGLE_PAUSE => {
+                    let result = toggle_pause(window, state);
+                    if let Err(error) = result { show_error(&error); }
+                }
+                EXIT => PostQuitMessage(0),
+                _ => {}
+            }
         }
         WM_CLOSE => PostQuitMessage(0),
         // Explorer가 다시 시작되면 트레이 아이콘만 다시 추가한다.
         other if other != 0 && other == state.taskbar_created => {
-            tray_icon(window, NIM_ADD, &state.icon);
+            tray_icon(window, NIM_ADD, &state.icon, state.paused);
         }
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }
@@ -303,46 +314,82 @@ mod launch_tests {
     }
 }
 
-unsafe fn show_tray_menu(window: HWND, config_path: PathBuf) {
-    // 메뉴 핸들은 직접 해제한다. 선택 ID를 반환받아 설정 열기와 종료를 분기한다.
+unsafe fn show_tray_menu(window: HWND, paused: bool) {
     let menu = CreatePopupMenu();
-    if menu.is_null() {
-        return;
-    }
+    if menu.is_null() { return; }
     AppendMenuW(menu, MF_STRING, EDIT, wide("Open settings").as_ptr());
+    AppendMenuW(menu, MF_STRING, RELOAD, wide("Reload settings").as_ptr());
+    AppendMenuW(menu, MF_STRING, TOGGLE_PAUSE,
+        wide(if paused { "Resume hotkeys" } else { "Pause hotkeys" }).as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, EXIT, wide("Exit").as_ptr());
     let mut point: POINT = zeroed();
     if GetCursorPos(&mut point) != 0 {
         SetForegroundWindow(window);
-        let selected = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            point.x,
-            point.y,
-            0,
-            window,
-            null(),
-        );
+        let selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            point.x, point.y, 0, window, null());
+        // 메뉴를 닫은 뒤 별도 메시지에서 상태를 변경한다.
         PostMessageW(window, WM_NULL, 0, 0);
-        match selected as usize {
-            EDIT => {
-                let result = ShellExecuteW(
-                    window,
-                    wide("open").as_ptr(),
-                    wide(config_path).as_ptr(),
-                    null(),
-                    null(),
-                    SW_SHOWNORMAL,
-                );
-                if result as isize <= 32 {
-                    show_error("Open hotkeys.toml in a text editor, then restart Hotkeys.");
-                }
-            }
-            EXIT => PostQuitMessage(0),
-            _ => {}
-        }
+        if selected != 0 { PostMessageW(window, WM_COMMAND, selected as usize, 0); }
     }
     DestroyMenu(menu);
+}
+
+unsafe fn open_settings(window: HWND, config_path: PathBuf) {
+    let result = ShellExecuteW(window, wide("open").as_ptr(),
+        wide(config_path).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    if result as isize <= 32 {
+        show_error("Open hotkeys.toml in a text editor, save, then choose Reload settings.");
+    }
+}
+
+unsafe fn register_bindings(window: HWND, keys: &mut Registrations, bindings: &[Binding]) -> Result<(), String> {
+    let chords: Vec<_> = bindings.iter().map(|binding| binding.chord).collect();
+    keys.replace(&chords, |id, chord| {
+        if RegisterHotKey(window, id, chord.modifiers | MOD_NOREPEAT, u32::from(chord.key)) == 0 {
+            let name = &bindings.iter().find(|binding| binding.chord == chord).unwrap().name;
+            Err(last_error(&format!("Cannot register {name}; previous settings were kept")))
+        } else { Ok(()) }
+    }, |id| { UnregisterHotKey(window, id); })
+}
+
+unsafe fn cancel_pending(window: HWND, state: &mut State) {
+    state.pending = None;
+    KillTimer(window, SEND_TIMER);
+    let mut message: MSG = zeroed();
+    while PeekMessageW(&mut message, window, WM_HOTKEY, WM_HOTKEY, PM_REMOVE) != 0 {}
+}
+
+unsafe fn reload_settings(window: HWND, state: &mut State) -> Result<Option<String>, String> {
+    let source = fs::read_to_string(&state.config_path)
+        .map_err(|error| format!("Cannot read {}: {error}", state.config_path.display()))?;
+    let settings = config::parse(&source)?;
+    let path = settings.tray.icon_path(&state.config_path);
+    let (icon, mut warning) = TrayIcon::load_with_warning(path.as_deref())?;
+    if !state.paused {
+        register_bindings(window, &mut state.hotkeys, &settings.bindings)?;
+    }
+    cancel_pending(window, state);
+    state.bindings = settings.bindings;
+    if tray_icon(window, NIM_MODIFY, &icon, state.paused) {
+        state.icon = icon;
+    } else {
+        warning = Some("Settings reloaded, but the tray icon could not be refreshed.".into());
+    }
+    Ok(warning)
+}
+
+unsafe fn toggle_pause(window: HWND, state: &mut State) -> Result<(), String> {
+    if state.paused {
+        register_bindings(window, &mut state.hotkeys, &state.bindings)?;
+        state.paused = false;
+    } else {
+        state.hotkeys.clear(|id| { UnregisterHotKey(window, id); });
+        state.paused = true;
+    }
+    cancel_pending(window, state);
+    tray_icon(window, NIM_MODIFY, &state.icon, state.paused);
+    Ok(())
 }
 
 // GetAsyncKeyState 반환값의 최상위 비트가 설정되면 현재 눌린 키다.

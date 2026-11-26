@@ -7,6 +7,8 @@
 #[cfg(any(windows, test))]
 mod config;
 #[cfg(any(windows, test))]
+mod registrations;
+#[cfg(any(windows, test))]
 mod tray_icon;
 // Win32 FFI를 사용하는 모듈은 Windows 대상으로 빌드할 때만 포함한다.
 #[cfg(windows)]

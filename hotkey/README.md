@@ -10,8 +10,8 @@
 | Ctrl+Alt+2 | F5 전송 |
 | Ctrl+Alt+3 | Ctrl+Shift+F 전송 |
 
-`hotkeys.exe` 옆의 `hotkeys.toml`을 UTF-8로 편집하고 프로그램을 재시작하면
-변경된 설정을 읽습니다. 각 항목에 `text`, `send`, `exe` 중 하나를 지정하세요.
+`hotkeys.exe` 옆의 `hotkeys.toml`을 UTF-8로 편집·저장한 뒤 트레이의 **Reload settings**를 누르면
+재시작 없이 변경된 설정을 읽습니다. 각 항목에 `text`, `send`, `exe` 중 하나를 지정하세요.
 
 ```toml
 [[hotkeys]]
@@ -59,7 +59,7 @@ text = 'SELECT * FROM '
 Windows 경로는 작은따옴표로 감싸세요. 파일 형식은 `.ico`입니다.
 설정을 생략하거나 `icon`을 지우거나 빈 문자열로 두면 기본 아이콘을 사용합니다.
 파일이 없거나 로드할 수 없으면 경고 후 내장 아이콘으로 실행합니다.
-설정 변경 후 프로그램을 재시작하세요. Explorer가 재시작돼도 같은 아이콘을 복원합니다.
+아이콘 변경도 **Reload settings**로 적용하세요. Explorer가 재시작돼도 같은 아이콘을 복원합니다.
 이 설정은 알림 영역 아이콘에 적용되며 탐색기의 EXE 파일 아이콘을 바꾸지는 않습니다.
 
 원본 도형은 `assets/hotkeys.svg`, 내장 파일은 `assets/hotkeys.ico`입니다.
@@ -76,3 +76,23 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 Copy-Item ./hotkeys.toml ./target/x86_64-pc-windows-msvc/release/
 ./target/x86_64-pc-windows-msvc/release/hotkeys.exe
 ```
+
+## 재시작 없는 설정 다시 읽기 · 일시정지
+
+트레이 아이콘 우클릭 메뉴를 사용하세요.
+
+| 메뉴 | 동작 |
+|---|---|
+| Open settings | hotkeys.toml 열기 |
+| Reload settings | 저장한 단축키·동작·아이콘 설정 다시 읽기 |
+| Pause hotkeys | 모든 핫키 등록과 대기 중 입력을 해제 |
+| Resume hotkeys | 현재 설정으로 핫키 재등록 |
+| Exit | 종료 |
+
+설정 문법 오류나 새 단축키 충돌이 있으면 기존 단축키·동작을 유지하고 오류를 표시합니다.
+일시정지 중에는 해당 조합을 다른 프로그램이 사용할 수 있습니다.
+재개할 때 다른 프로그램이 단축키를 사용 중이면 부분 등록도 취소하고 일시정지를 유지합니다.
+일시정지 상태는 트레이 툴팁의 **Hotkeys — Paused**로 확인합니다.
+일시정지 중 Reload settings를 눌러도 자동 재개하지 않으며,
+재시작하면 기본적으로 활성 상태로 시작합니다.
+재설정·일시정지 전에 대기하던 입력과 오래된 단축키 이벤트는 실행하지 않습니다.

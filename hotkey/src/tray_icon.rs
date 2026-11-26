@@ -42,11 +42,25 @@ pub struct TrayIcon(windows_sys::Win32::UI::WindowsAndMessaging::HICON);
 #[cfg(windows)]
 impl TrayIcon {
     pub fn load(custom: Option<&std::path::Path>) -> Result<Self, String> {
+        let (icon, warning) = Self::load_with_warning(custom)?;
+        if let Some(message) = warning {
+            use std::ptr::null_mut;
+            use windows_sys::Win32::UI::WindowsAndMessaging::*;
+            let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+            let title: Vec<u16> = "Hotkeys".encode_utf16().chain(Some(0)).collect();
+            unsafe { MessageBoxW(null_mut(), message.as_ptr(), title.as_ptr(), MB_ICONWARNING) };
+        }
+        Ok(icon)
+    }
+
+    /// 재설정 중에는 중첩 메시지 루프를 열지 않고 경고를 호출자에게 반환한다.
+    pub fn load_with_warning(custom: Option<&std::path::Path>) -> Result<(Self, Option<String>), String> {
         use std::os::windows::ffi::OsStrExt;
         use std::ptr::null_mut;
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
         let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        let mut warning = None;
         if let Some(path) = custom {
             let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
             // LR_SHARED를 쓰지 않는다. 성공한 핸들은 Drop에서 직접 해제한다.
@@ -61,16 +75,13 @@ impl TrayIcon {
                 )
             };
             if !handle.is_null() {
-                return Ok(Self(handle as HICON));
+                return Ok((Self(handle as HICON), None));
             }
             let error = std::io::Error::last_os_error();
-            let message = format!(
+            warning = Some(format!(
                 "Cannot load tray icon {}: {error}\nUsing the built-in keycap icon.",
                 path.display()
-            );
-            let message: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
-            let title: Vec<u16> = "Hotkeys".encode_utf16().chain(Some(0)).collect();
-            unsafe { MessageBoxW(null_mut(), message.as_ptr(), title.as_ptr(), MB_ICONWARNING) };
+            ));
         }
         let bytes = frame(BUILTIN, size as u32).ok_or("Invalid built-in tray icon")?;
         // Win32의 인수는 *mut지만 리소스 바이트를 변경하지 않는 API다.
@@ -91,7 +102,7 @@ impl TrayIcon {
                 std::io::Error::last_os_error()
             ));
         }
-        Ok(Self(handle))
+        Ok((Self(handle), warning))
     }
 
     pub fn handle(&self) -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
