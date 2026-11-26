@@ -39,6 +39,33 @@ PageDown, Insert, Delete를 지정할 수 있습니다. Windows가 예약한 F12
 취소합니다. Windows의 입력 권한 제한 때문에 일반 권한으로 실행한 Hotkeys는
 관리자 권한으로 실행 중인 앱에 입력을 보낼 수 없습니다.
 
+## 트레이 아이콘
+
+기본 아이콘은 **키캡 + 번개(1번 시안)**이며 EXE에 내장되어 있습니다.
+별도 파일이 없어도 동작하며 16~256px 프레임으로 작은 트레이와 고해상도 화면을 지원합니다.
+
+다른 아이콘을 쓰려면 `hotkeys.toml`의 **첫 번째 `[[hotkeys]]` 앞**에 설정하세요.
+
+```toml
+[tray]
+icon = 'icons\my-hotkey.ico'
+
+[[hotkeys]]
+trigger = 'Ctrl+Alt+1'
+text = 'SELECT * FROM '
+```
+
+절대 경로도 사용할 수 있습니다. 상대 경로는 `hotkeys.toml` 위치 기준이며
+Windows 경로는 작은따옴표로 감싸세요. 파일 형식은 `.ico`입니다.
+설정을 생략하거나 `icon`을 지우거나 빈 문자열로 두면 기본 아이콘을 사용합니다.
+파일이 없거나 로드할 수 없으면 경고 후 내장 아이콘으로 실행합니다.
+설정 변경 후 프로그램을 재시작하세요. Explorer가 재시작돼도 같은 아이콘을 복원합니다.
+이 설정은 알림 영역 아이콘에 적용되며 탐색기의 EXE 파일 아이콘을 바꾸지는 않습니다.
+
+원본 도형은 `assets/hotkeys.svg`, 내장 파일은 `assets/hotkeys.ico`입니다.
+재생성은 개발 환경에서 `pip install Pillow CairoSVG` 후
+`python scripts/generate_tray_icon.py`로 수행합니다. 배포 PC에는 Python이 필요 없습니다.
+
 ## 소스 빌드
 
 Windows x64에서 저장소의 `hotkey` 폴더로 이동한 뒤 PowerShell에서 실행하세요.

@@ -37,7 +37,37 @@ pub struct Binding {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default)]
+    tray: TrayConfig,
     hotkeys: Vec<Entry>,
+}
+
+/// 아이콘을 생략하면 실행 파일에 내장한 기본 아이콘을 사용한다.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrayConfig {
+    pub icon: Option<PathBuf>,
+}
+
+impl TrayConfig {
+    /// 상대 경로는 프로세스 작업 폴더가 아닌 hotkeys.toml 위치 기준이다.
+    pub fn icon_path(&self, config_path: &Path) -> Option<PathBuf> {
+        self.icon
+            .as_ref()
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(|path| {
+                if path.is_absolute() {
+                    path.clone()
+                } else {
+                    config_path.parent().unwrap_or(Path::new(".")).join(path)
+                }
+            })
+    }
+}
+
+pub struct Settings {
+    pub bindings: Vec<Binding>,
+    pub tray: TrayConfig,
 }
 
 #[derive(Deserialize)]
@@ -108,7 +138,7 @@ fn key_code(name: &str) -> Option<u16> {
 }
 
 /// TOML 문법 검사에 이어 트리거와 동작의 의미를 검증한다.
-pub fn parse(source: &str) -> Result<Vec<Binding>, String> {
+pub fn parse(source: &str) -> Result<Settings, String> {
     let config: Config = toml::from_str(source).map_err(|error| error.to_string())?;
     if config.hotkeys.is_empty() {
         return Err("Add at least one [[hotkeys]] entry.".into());
@@ -162,7 +192,10 @@ pub fn parse(source: &str) -> Result<Vec<Binding>, String> {
             }
         }
     }
-    Ok(bindings)
+    Ok(Settings {
+        bindings,
+        tray: config.tray,
+    })
 }
 
 fn is_exe_path(path: &Path) -> bool {
@@ -177,9 +210,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tray_settings_preserve_old_configs_and_resolve_relative_paths() {
+        let entry = "[[hotkeys]]\ntrigger = 'Ctrl+Alt+1'\ntext = 'x'";
+        let legacy = parse(entry).unwrap();
+        let config_path = std::env::temp_dir().join("Hotkeys").join("hotkeys.toml");
+        assert!(legacy.tray.icon_path(&config_path).is_none());
+        let configured = parse(&format!("[tray]\nicon = 'icons/custom.ico'\n{entry}")).unwrap();
+        assert_eq!(configured.bindings.len(), 1);
+        assert_eq!(
+            configured.tray.icon_path(&config_path),
+            Some(config_path.parent().unwrap().join("icons/custom.ico"))
+        );
+        let empty = parse(&format!("[tray]\nicon = ''\n{entry}")).unwrap();
+        assert!(empty.tray.icon_path(&config_path).is_none());
+        let absolute = std::env::temp_dir().join("custom.ico");
+        assert_eq!(
+            TrayConfig {
+                icon: Some(absolute.clone())
+            }
+            .icon_path(&config_path),
+            Some(absolute)
+        );
+        assert!(parse(&format!("[tray]\nicno = 'wrong.ico'\n{entry}")).is_err());
+    }
+
+    #[test]
     // 배포용 TOML을 컴파일 시 포함해 문서·예제와 실제 파서가 함께 동작하는지 확인한다.
     fn parses_the_shipped_configuration() {
-        let bindings = parse(include_str!("../hotkeys.toml")).unwrap();
+        let bindings = parse(include_str!("../hotkeys.toml")).unwrap().bindings;
         assert_eq!(bindings.len(), 3);
         assert_eq!(
             bindings[0].chord,
@@ -197,7 +255,7 @@ mod tests {
     // 한글과 이모지 보존, 정규화 후 중복, 출력과 트리거의 충돌, 예약 키를 검증한다.
     fn accepts_unicode_text_and_rejects_conflicts() {
         let source = "[[hotkeys]]\ntrigger = 'Alt+Ctrl+K'\ntext = '한글 😀'\n";
-        let bindings = parse(source).unwrap();
+        let bindings = parse(source).unwrap().bindings;
         assert!(matches!(&bindings[0].action, Action::Text(text) if text == "한글 😀"));
         assert_eq!(bindings[0].chord.modifiers, CTRL | ALT);
         assert!(parse(&format!(
@@ -217,7 +275,7 @@ mod tests {
         let source = r"[[hotkeys]]
 trigger = 'Ctrl+Alt+4'
 exe = 'C:\포터블 앱\OpenIDEA\openidea.EXE'";
-        let bindings = parse(source).unwrap();
+        let bindings = parse(source).unwrap().bindings;
         assert!(matches!(&bindings[0].action, Action::Launch(path)
             if path == Path::new(r"C:\포터블 앱\OpenIDEA\openidea.EXE")));
         assert!(parse(&format!("{source}\nsend = 'F5'")).is_err());

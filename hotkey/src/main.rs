@@ -6,6 +6,8 @@
 // TOML 파서는 OS 독립적이다. Windows 실행과 모든 OS의 테스트에서 컴파일한다.
 #[cfg(any(windows, test))]
 mod config;
+#[cfg(any(windows, test))]
+mod tray_icon;
 // Win32 FFI를 사용하는 모듈은 Windows 대상으로 빌드할 때만 포함한다.
 #[cfg(windows)]
 mod windows_app;

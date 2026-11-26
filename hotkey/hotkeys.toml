@@ -1,3 +1,8 @@
+# 기본: EXE에 내장된 키캡·번개 아이콘. 별도 ICO를 쓰려면 icon 주석을 해제하세요.
+# 상대 경로는 이 hotkeys.toml이 있는 폴더 기준입니다.
+[tray]
+# icon = 'icons\my-hotkey.ico'
+
 [[hotkeys]]
 trigger = "Ctrl+Alt+1"
 text = "SELECT * FROM "

@@ -1,6 +1,7 @@
 //! 숨은 Win32 창, 트레이 아이콘, 전역 단축키와 입력 전송을 관리한다.
 
 use crate::config::{self, Action, Binding, ALT, CTRL, SHIFT, WIN};
+use crate::tray_icon::TrayIcon;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -39,6 +40,7 @@ struct Pending {
 // 창 프로시저가 참조하는 상태. run_window가 실행되는 동안 호출자의 스택에 살아 있다.
 struct State {
     bindings: Vec<Binding>,
+    icon: TrayIcon,
     config_path: PathBuf,
     pending: Option<Pending>,
     taskbar_created: u32,
@@ -71,9 +73,12 @@ pub fn run() -> Result<(), String> {
     config_path.set_file_name("hotkeys.toml");
     let source = fs::read_to_string(&config_path)
         .map_err(|error| format!("Cannot read {}: {error}", config_path.display()))?;
-    let bindings = config::parse(&source)?;
+    let settings = config::parse(&source)?;
+    let icon_path = settings.tray.icon_path(&config_path);
+    let icon = TrayIcon::load(icon_path.as_deref())?;
     let mut state = State {
-        bindings,
+        bindings: settings.bindings,
+        icon,
         config_path,
         pending: None,
         taskbar_created: 0,
@@ -132,7 +137,7 @@ unsafe fn run_window(state: &mut State) -> Result<(), String> {
         state.taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         // Win32 콜백에 Rust 상태를 넘기는 연결점. 수명 관리는 Rust 쪽에서 책임진다.
         SetWindowLongPtrW(window, GWLP_USERDATA, state as *mut State as isize);
-        if !tray_icon(window, NIM_ADD) {
+        if !tray_icon(window, NIM_ADD, &state.icon) {
             return Err("Cannot add the notification area icon.".into());
         }
         let mut message: MSG = zeroed();
@@ -155,12 +160,12 @@ unsafe fn run_window(state: &mut State) -> Result<(), String> {
         UnregisterHotKey(window, id);
     }
     SetWindowLongPtrW(window, GWLP_USERDATA, 0);
-    tray_icon(window, NIM_DELETE);
+    tray_icon(window, NIM_DELETE, &state.icon);
     DestroyWindow(window);
     result
 }
 
-unsafe fn tray_icon(window: HWND, operation: u32) -> bool {
+unsafe fn tray_icon(window: HWND, operation: u32, icon: &TrayIcon) -> bool {
     // 셸은 cbSize로 구조체 크기를 확인하고 창 핸들과 아이콘 ID의 쌍으로 아이콘을 식별한다.
     let mut data: NOTIFYICONDATAW = zeroed();
     data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -168,7 +173,7 @@ unsafe fn tray_icon(window: HWND, operation: u32) -> bool {
     data.uID = 1;
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = TRAY_MESSAGE;
-    data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+    data.hIcon = icon.handle();
     let tip = wide("Hotkeys");
     data.szTip[..tip.len()].copy_from_slice(&tip);
     Shell_NotifyIconW(operation, &data) != 0
@@ -239,7 +244,7 @@ unsafe extern "system" fn window_proc(
         WM_CLOSE => PostQuitMessage(0),
         // Explorer가 다시 시작되면 트레이 아이콘만 다시 추가한다.
         other if other != 0 && other == state.taskbar_created => {
-            tray_icon(window, NIM_ADD);
+            tray_icon(window, NIM_ADD, &state.icon);
         }
         _ => return DefWindowProcW(window, message, wparam, lparam),
     }

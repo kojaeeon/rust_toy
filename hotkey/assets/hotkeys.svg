@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- 1번 시안: 투명 배경, 흰 키캡 테두리와 번개. 안쪽은 밝은 작업 표시줄에서도 보이도록 어둡게. -->
+  <path d="M10 3.5H22Q25 3.5 25.8 7L29 24Q29.7 28 25.5 28H6.5Q2.3 28 3 24L6.2 7Q7 3.5 10 3.5Z"
+        fill="#202630" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M18.8 7.5L10.2 18H15L13.2 25L22.3 13.9H17.3Z" fill="#fff"/>
+</svg>
