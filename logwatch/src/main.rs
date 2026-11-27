@@ -7,7 +7,9 @@ use logwatch::{
     app::App,
     config::{Config, Source},
     highlight::Highlighter,
+    input::LogInput,
     parser::Parser,
+    ssh_tail::SshTail,
     tail::Tail,
 };
 use std::{
@@ -26,6 +28,12 @@ struct Args {
     /// Select a configured source by name (one file per session)
     #[arg(short, long)]
     source: Option<String>,
+    /// Select an SSH profile from the TOML configuration
+    #[arg(long, conflicts_with_all = ["file", "source"])]
+    ssh: Option<String>,
+    /// Override the SSH profile's log path for this invocation
+    #[arg(long, requires = "ssh")]
+    remote_path: Option<String>,
     /// Print parsed events once without opening the terminal UI
     #[arg(long)]
     dump: bool,
@@ -33,45 +41,69 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
     // as_deref()는 Option<PathBuf>를 Option<&Path>로 빌린다. 명시 설정인지도 따로 전달한다.
-    let config = Config::load(
+    let mut config = Config::load(
         args.config
             .as_deref()
             .unwrap_or(std::path::Path::new("logwatch.toml")),
         args.config.is_some(),
     )?;
     let highlighter = Highlighter::new(&config.highlight)?;
-    // --source가 있으면 이름으로 선택하고, 생략하면 첫 설정 또는 기본값을 소유한다.
-    let source = if let Some(name) = &args.source {
-        config
-            .sources
-            .into_iter()
-            .find(|s| &s.name == name)
-            .with_context(|| format!("Unknown source: {name}"))?
-    } else {
-        config
-            .sources
-            .into_iter()
-            .next()
-            .unwrap_or_else(Source::default)
-    };
-    // 위치 인자로 받은 파일 경로가 소스의 경로에 우선한다. 인코딩과 그룹 규칙은 소스에서 얻는다.
-    let path = args.file.unwrap_or(source.path);
-    let mut parser = Parser::new(&source.multiline.start_pattern, config.viewer.max_events)
-        .context("Invalid multiline start_pattern")?;
-    // Tail이 경로를 소유하지만 시작 오류와 화면에도 쓸 경로가 필요해 여기서 복제한다.
-    let mut tail = Tail::new(path.clone(), &source.encoding)?;
-    let batch = tail
-        .initial(config.viewer.initial_lines)
-        .with_context(|| format!("Cannot open log file: {}", path.display()))?;
-    // Batch의 String은 반복문이 소유하고 Parser에는 한 줄씩 빌려 준다.
-    for (number, line) in batch.lines {
-        parser.push(&line, number, tail.generation);
+    if !args.dump && (!io::stdin().is_terminal() || !io::stdout().is_terminal()) {
+        bail!("Run in an interactive terminal (ezTerm / PowerShell), or use --dump");
     }
-    // 스냅샷의 마지막 미완성 줄을 마감하고, 화면 모드로 들어가기 전에 종료한다.
-    if args.dump {
-        for (number, line) in tail.finish() {
+    let (parser, input, display_path) = if let Some(name) = args.ssh {
+        let mut profile = config
+            .ssh
+            .remove(&name)
+            .with_context(|| format!("Unknown SSH profile: {name}"))?;
+        if let Some(path) = args.remote_path {
+            profile.path = path;
+        }
+        let display_path = format!("SSH [{name}] {}:{}", profile.host, profile.path);
+        let mut parser = new_parser(&profile.multiline.start_pattern, config.viewer.max_events)?;
+        let tail = SshTail::new(profile, config.viewer.initial_lines, !args.dump)?;
+        let input = if args.dump {
+            tail.dump(|number, line| parser.push(line, number, 1))?;
+            None
+        } else {
+            Some(LogInput::Ssh(tail))
+        };
+        (parser, input, display_path)
+    } else {
+        let source = match args.source {
+            Some(name) => config
+                .sources
+                .into_iter()
+                .find(|source| source.name == name)
+                .with_context(|| format!("Unknown source: {name}"))?,
+            None => config
+                .sources
+                .into_iter()
+                .next()
+                .unwrap_or_else(Source::default),
+        };
+        let path = args.file.unwrap_or(source.path);
+        let mut parser = new_parser(&source.multiline.start_pattern, config.viewer.max_events)?;
+        let mut tail = Tail::new(path.clone(), &source.encoding)?;
+        let batch = tail
+            .initial(config.viewer.initial_lines)
+            .with_context(|| format!("Cannot open log file: {}", path.display()))?;
+        for (number, line) in batch.lines {
             parser.push(&line, number, tail.generation);
         }
+        if args.dump {
+            for (number, line) in tail.finish() {
+                parser.push(&line, number, tail.generation);
+            }
+        }
+        (
+            parser,
+            Some(LogInput::Local(tail)),
+            path.display().to_string(),
+        )
+    };
+
+    if args.dump {
         for event in &parser.events {
             println!(
                 "{} {:5} {:4} gen:{} lines:{}-{} {}",
@@ -91,12 +123,16 @@ fn main() -> Result<()> {
         println!("{} events", parser.events.len());
         return Ok(());
     }
-    // 대화형 모드에는 입력과 출력 양쪽이 실제 터미널이어야 한다.
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        bail!("Run in an interactive terminal (ezTerm / PowerShell), or use --dump")
-    }
-    let mut app = App::new(parser, tail, path.display().to_string(), &config.viewer);
+    let mut app = App::new(
+        parser,
+        input.context("Missing log input")?,
+        display_path,
+        &config.viewer,
+    );
     app.highlighter = highlighter;
-    // ratatui가 터미널을 초기화·복원하고, 클로저가 그 사이의 App 실행을 담당한다.
     ratatui::run(|terminal| app.run(terminal, config.viewer.poll_ms))
+}
+
+fn new_parser(pattern: &str, max_events: usize) -> Result<Parser> {
+    Parser::new(pattern, max_events).context("Invalid multiline start_pattern")
 }

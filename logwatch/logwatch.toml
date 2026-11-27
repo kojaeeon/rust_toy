@@ -19,3 +19,14 @@ encoding = "utf-8" # utf-8 / euc-kr (CP949) / windows-1252
 
 [sources.multiline]
 start_pattern = '^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}'
+
+# Copy to logwatch.local.toml and enable this section for a real SSH profile.
+# [ssh.app-dev]
+# host = "dev-app.example.internal"
+# port = 22
+# user = "deploy"
+# password = ""
+# path = "/var/log/myapp/application.log"
+# encoding = "utf-8"
+# initial_lines = 200
+# known_hosts = "./known_hosts"

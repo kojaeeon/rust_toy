@@ -5,6 +5,8 @@ mod clipboard;
 pub mod config;
 pub mod format;
 pub mod highlight;
+pub mod input;
 pub mod parser;
+pub mod ssh_tail;
 pub mod tail;
 pub mod ui;

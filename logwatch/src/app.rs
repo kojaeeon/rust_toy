@@ -5,8 +5,8 @@ use crate::{
     config::Viewer,
     format,
     highlight::Highlighter,
+    input::LogInput,
     parser::{Kind, Level, Parser},
-    tail::Tail,
 };
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub struct App {
     pub highlighter: Highlighter,
     pub parser: Parser,
-    pub tail: Tail,
+    pub tail: LogInput,
     pub path: String,
     // 이벤트를 복제하지 않고 필터 결과와 선택에 고유 ID를 보관한다.
     pub filtered: Vec<u64>,
@@ -43,11 +43,11 @@ pub struct App {
     detail_key: Option<(u64, usize, bool, bool)>,
 }
 impl App {
-    pub fn new(parser: Parser, tail: Tail, path: String, viewer: &Viewer) -> Self {
+    pub fn new(parser: Parser, tail: impl Into<LogInput>, path: String, viewer: &Viewer) -> Self {
         let mut app = Self {
             highlighter: Highlighter::default(),
             parser,
-            tail,
+            tail: tail.into(),
             path,
             filtered: vec![],
             selected: None,
@@ -158,19 +158,25 @@ impl App {
     /// 읽기 오류는 상태 줄에 남기고 다음 폴링에서 다시 시도한다.
     pub fn poll(&mut self) {
         match self.tail.poll() {
-            Ok(batch) => {
-                // 먼저 이벤트 경계를 끊은 뒤 새 세대의 줄을 전달해야 이전 로그와 섞이지 않는다.
-                if batch.reset {
-                    self.parser.boundary();
+            Ok(batches) => {
+                let mut changed = false;
+                let mut reset = false;
+                for (generation, batch) in batches {
+                    if batch.reset {
+                        self.parser.boundary();
+                        reset = true;
+                    }
+                    changed |= batch.reset || !batch.lines.is_empty();
+                    for (number, line) in batch.lines {
+                        self.parser.push(&line, number, generation);
+                    }
                 }
-                let changed = batch.reset || !batch.lines.is_empty();
-                for (number, line) in batch.lines {
-                    self.parser.push(&line, number, self.tail.generation);
-                }
-                self.status = if batch.reset {
-                    "File replaced/truncated; reading new generation".into()
-                } else {
-                    String::new()
+                self.status = match &self.tail {
+                    LogInput::Ssh(tail) => tail.status.clone(),
+                    LogInput::Local(_) if reset => {
+                        "File replaced/truncated; reading new generation".into()
+                    }
+                    LogInput::Local(_) => String::new(),
                 };
                 if changed {
                     self.refresh();
@@ -201,6 +207,16 @@ impl App {
     pub fn key(&mut self, key: KeyEvent) -> bool {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return true;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
+            self.tail.clear_partial();
+            self.parser.events.clear();
+            self.parser.boundary();
+            self.scroll = 0;
+            self.horizontal = 0;
+            self.refresh();
+            self.copy_status = Some((Instant::now(), "Log view cleared".into()));
+            return false;
         }
         if self.help {
             self.help = false;
@@ -258,6 +274,15 @@ impl App {
                         .map(|e| e.request.clone())
                 };
                 self.refresh();
+            }
+            KeyCode::Char('R') if let LogInput::Ssh(tail) = &mut self.tail => {
+                match tail.reconnect() {
+                    Ok(()) => {
+                        self.parser.boundary();
+                        self.status = tail.status.clone();
+                    }
+                    Err(error) => self.status = format!("SSH reconnect failed: {error}"),
+                }
             }
             KeyCode::Char('v') => {
                 if self.xml_only {

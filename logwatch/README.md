@@ -27,6 +27,32 @@ cargo run --release -- C:\server\logs\application.log
 
 `--dump`는 최근 로그를 한 번 해석해 출력하고 종료합니다. ezTerm 자체와의 통합 플러그인이 아닌 터미널 프로그램이며, SSH로 연결한 서버에서 실행하려면 해당 서버 OS용으로 빌드해야 합니다.
 
+## SSH 로그 열기
+
+Windows/Linux에서 `logwatch`를 실행하고 원격 Linux 서버의 로그를 읽을 수 있습니다.
+`logwatch.toml`을 `logwatch.local.toml`로 복사하고 SSH 프로필을 추가하세요.
+
+```toml
+[ssh.app-dev]
+host = "dev-app.example.internal"
+port = 22
+user = "deploy"
+password = "서버 비밀번호"
+path = "/var/log/myapp/application.log"
+encoding = "utf-8"
+initial_lines = 200
+```
+
+```powershell
+.\target\release\logwatch.exe --config .\logwatch.local.toml --ssh app-dev
+.\target\release\logwatch.exe --config .\logwatch.local.toml --ssh app-dev --remote-path /var/log/myapp/batch.log
+.\target\release\logwatch.exe --config .\logwatch.local.toml --ssh app-dev --dump
+```
+
+- `logwatch.local.toml`은 Git에서 제외됩니다. 비밀번호가 비어 있으면 실행할 때 숨김 입력으로 받습니다. 재연결에는 같은 세션의 비밀번호를 사용합니다.
+- 호스트 키 검증에는 기본적으로 실행 계정의 `~/.ssh/known_hosts`를 사용합니다. 처음 사용하는 서버는 SSH 클라이언트에서 키 지문을 확인하고 등록하세요. 프로필의 `known_hosts`로 별도 파일을 지정할 수 있으며 상대 경로는 TOML 위치 기준입니다.
+- 서버의 `tail -F`로 같은 경로의 로그를 따라갑니다. `R`로 재연결하면 최근 `initial_lines`줄을 다시 읽기 때문에 일부 이벤트가 중복될 수 있습니다. 원격 줄 번호는 읽기 시작 지점부터 계산합니다.
+
 ## 실시간 데모
 
 ezTerm 탭 하나에서 예제 로그를 조금씩 기록합니다. `live-demo.log`는 데모를 시작할 때 초기화됩니다.
@@ -52,6 +78,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\replay.ps1 -Repeat
 | ↑↓ / j k | 이벤트 선택, 자동 추적 해제 |
 | Home / End | 첫 이벤트 / 최신 이벤트와 자동 추적 재개 |
 | Space | 최신 이벤트 자동 추적 켜기/끄기 |
+| Ctrl+L | 목록·상세 비우기. 원본·필터·읽기 위치 유지 |
+| R | SSH 재연결 |
 | / | 원문 전체에서 대소문자 구분 없이 검색 |
 | Enter / Esc | 검색 입력 완료; 입력 중 Ctrl+U로 검색어 삭제 |
 | Esc (검색 입력 밖) | 검색어·요청 ID 필터 해제 |

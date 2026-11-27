@@ -3,17 +3,44 @@
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
 // serde(default)는 생략한 필드를 Default 값으로 채운다. 낯선 키는 설정 오류로 처리한다.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub viewer: Viewer,
     pub sources: Vec<Source>,
     pub highlight: HighlightConfig,
+    pub ssh: BTreeMap<String, SshProfile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshProfile {
+    pub host: String,
+    #[serde(default = "ssh_port")]
+    pub port: u16,
+    pub user: String,
+    pub password: Option<String>,
+    pub path: String,
+    #[serde(default = "utf8")]
+    pub encoding: String,
+    pub initial_lines: Option<usize>,
+    pub known_hosts: Option<PathBuf>,
+    #[serde(default)]
+    pub multiline: Multiline,
+}
+
+fn ssh_port() -> u16 {
+    22
+}
+
+fn utf8() -> String {
+    "utf-8".into()
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,7 +130,13 @@ impl Config {
             toml::from_str(
                 &fs::read_to_string(path).with_context(|| format!("Read {}", path.display()))?,
             )
-            .with_context(|| format!("Invalid TOML: {}", path.display()))?
+            .map_err(|error: toml::de::Error| {
+                // TOML diagnostics can contain the original password line.
+                let position = error
+                    .span()
+                    .map_or(String::new(), |span| format!(" (byte {})", span.start));
+                anyhow::anyhow!("Invalid TOML in {}{position}", path.display())
+            })?
         } else if explicit {
             bail!("Config does not exist: {}", path.display())
         } else {
@@ -124,6 +157,13 @@ impl Config {
         for source in &mut cfg.sources {
             if source.path.is_relative() {
                 source.path = base.join(&source.path);
+            }
+        }
+        for profile in cfg.ssh.values_mut() {
+            if let Some(path) = &mut profile.known_hosts
+                && path.is_relative()
+            {
+                *path = base.join(&*path);
             }
         }
         Ok(cfg)

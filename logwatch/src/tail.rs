@@ -17,17 +17,14 @@ pub struct Batch {
 // offset은 읽은 바이트 위치, line은 완료한 줄 수다. 미완성 줄은 pending에 남는다.
 pub struct Tail {
     path: PathBuf,
-    encoding: &'static Encoding,
+    decoder: LineDecoder,
     offset: u64,
-    line: u64,
-    pending: Vec<u8>,
     // 이전 오프셋 직전 최대 64바이트. 파일 크기가 같은 덮어쓰기도 비교할 수 있다.
     anchor: Vec<u8>,
     identity: u64,
     pub generation: u64,
     pub replacements: u64,
     pub oversized_lines: u64,
-    discarding: bool,
 }
 // 경로에 새 파일이 들어왔는지 판단할 플랫폼별 단서. Windows는 생성 시각, Unix는 inode를 쓴다.
 fn identity(file: &File) -> io::Result<u64> {
@@ -47,8 +44,18 @@ fn identity(file: &File) -> io::Result<u64> {
         Ok(0)
     }
 }
-impl Tail {
-    pub fn new(path: PathBuf, encoding: &str) -> Result<Self> {
+pub(crate) struct LineDecoder {
+    encoding: &'static Encoding,
+    line: u64,
+    pending: Vec<u8>,
+    discarding: bool,
+    skip_fragment: bool,
+    pub(crate) replacements: u64,
+    pub(crate) oversized_lines: u64,
+}
+
+impl LineDecoder {
+    pub(crate) fn new(encoding: &str) -> Result<Self> {
         // encoding_rs는 알려진 인코딩 테이블의 정적 참조를 돌려준다.
         let Some(encoding) = Encoding::for_label(encoding.as_bytes()) else {
             bail!("Unsupported encoding: {encoding}")
@@ -60,26 +67,27 @@ impl Tail {
             )
         }
         Ok(Self {
-            path,
             encoding,
-            offset: 0,
             line: 0,
             pending: vec![],
-            anchor: vec![],
-            identity: 0,
-            generation: 1,
+            discarding: false,
+            skip_fragment: false,
             replacements: 0,
             oversized_lines: 0,
-            discarding: false,
         })
     }
+
     // 청크 경계와 줄 경계는 다르다. LF까지 pending에 이어 붙여 멀티바이트 문자의 분할을 견딘다.
-    fn consume(&mut self, bytes: &[u8]) -> Vec<(u64, String)> {
+    pub(crate) fn consume(&mut self, bytes: &[u8]) -> Vec<(u64, String)> {
         let mut lines = vec![];
         // 최대 64KiB를 보관하고 초과분은 개행까지 버린다. 잘림은 한 줄당 한 번 센다.
         for &b in bytes {
             if b == b'\n' {
                 self.line += 1;
+                if self.skip_fragment {
+                    self.skip_fragment = false;
+                    continue;
+                }
                 // Windows CRLF에서 CR을 떼어 Unix LF와 동일한 내용으로 만든다.
                 if self.pending.last() == Some(&b'\r') {
                     self.pending.pop();
@@ -97,6 +105,8 @@ impl Tail {
                 lines.push((self.line, value));
                 self.pending.clear();
                 self.discarding = false;
+            } else if self.skip_fragment {
+                continue;
             } else if self.pending.len() < 65536 {
                 self.pending.push(b);
             } else if !self.discarding {
@@ -106,6 +116,52 @@ impl Tail {
         }
         lines
     }
+    pub(crate) fn clear_partial(&mut self) {
+        self.skip_fragment |= !self.pending.is_empty() || self.discarding;
+        self.pending.clear();
+        self.discarding = false;
+    }
+
+    pub(crate) fn next_generation(&mut self) {
+        self.clear_partial();
+        self.line = 0;
+        self.skip_fragment = false;
+    }
+
+    pub(crate) fn finish(&mut self) -> Vec<(u64, String)> {
+        if self.pending.is_empty() && !self.discarding {
+            vec![]
+        } else {
+            self.consume(b"\n")
+        }
+    }
+}
+
+impl Tail {
+    pub fn new(path: PathBuf, encoding: &str) -> Result<Self> {
+        Ok(Self {
+            path,
+            decoder: LineDecoder::new(encoding)?,
+            offset: 0,
+            anchor: vec![],
+            identity: 0,
+            generation: 1,
+            replacements: 0,
+            oversized_lines: 0,
+        })
+    }
+
+    fn consume(&mut self, bytes: &[u8]) -> Vec<(u64, String)> {
+        let lines = self.decoder.consume(bytes);
+        self.replacements = self.decoder.replacements;
+        self.oversized_lines = self.decoder.oversized_lines;
+        lines
+    }
+
+    pub(crate) fn clear_partial(&mut self) {
+        self.decoder.clear_partial();
+    }
+
     /// 시작 시점의 파일 크기만큼 앞에서 읽어 실제 파일 줄 번호를 계산한다.
     pub fn initial(&mut self, keep: usize) -> Result<Batch> {
         let mut file = File::open(&self.path)?;
@@ -156,9 +212,7 @@ impl Tail {
         // 세대가 바뀌면 이전 파일의 미완성 바이트와 줄 번호를 폐기한다.
         if reset {
             self.offset = 0;
-            self.line = 0;
-            self.pending.clear();
-            self.discarding = false;
+            self.decoder.next_generation();
             self.generation += 1;
             self.identity = id;
         }
@@ -172,10 +226,8 @@ impl Tail {
     }
     // --dump에서만 마지막 개행을 가정한다. 라이브 모드는 실제 개행을 기다린다.
     pub fn finish(&mut self) -> Vec<(u64, String)> {
-        if self.pending.is_empty() && !self.discarding {
-            vec![]
-        } else {
-            self.consume(b"\n")
-        }
+        let lines = self.decoder.finish();
+        self.replacements = self.decoder.replacements;
+        lines
     }
 }

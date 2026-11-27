@@ -437,3 +437,58 @@ fn render_wide_narrow_empty_and_detail_scrolling() {
     assert!(app.selected.is_none());
     assert_eq!(logwatch::ui::safe("\x1b[31mhello\x07"), "[31mhello");
 }
+
+#[test]
+fn clear_keeps_filters_and_position_and_drops_the_partial_old_line() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("app.log");
+    let old = b"2026-11-27 12:00:00 WARN Test - keep old\nold partial";
+    fs::write(&path, old).unwrap();
+    let mut tail = Tail::new(path.clone(), "utf-8").unwrap();
+    let mut parser = parser(10);
+    for (number, line) in tail.initial(10).unwrap().lines {
+        parser.push(&line, number, tail.generation);
+    }
+    let mut app = App::new(parser, tail, "app.log".into(), &Viewer::default());
+    app.query = "keep".into();
+    app.level = 2;
+    app.key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL));
+
+    assert!(app.parser.events.is_empty());
+    assert!(app.filtered.is_empty());
+    assert!(app.selected.is_none());
+    assert!(app.detail.is_empty());
+    assert!(!app.bottom);
+    assert_eq!(app.query, "keep");
+    assert_eq!(app.level, 2);
+    assert_eq!(fs::read(&path).unwrap(), old);
+
+    append(
+        &path,
+        b" continuation\n2026-11-27 12:00:01 WARN Test - keep new\n",
+    );
+    app.poll();
+    assert_eq!(app.parser.events.len(), 1);
+    assert_eq!(app.selected_event().unwrap().message, "keep new");
+    assert_eq!(app.selected_event().unwrap().first_line, 3);
+}
+
+#[test]
+fn ssh_config_keeps_remote_paths_and_redacts_a_malformed_password_line() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("viewer.toml");
+    let config = "[ssh.dev]\nhost='localhost'\nuser='tester'\npath='/logs/app.log'\nknown_hosts='known_hosts'\n";
+    fs::write(&path, format!("{config}password='example'\n")).unwrap();
+    let loaded = Config::load(&path, true).unwrap();
+    let profile = &loaded.ssh["dev"];
+    assert_eq!(profile.port, 22);
+    assert_eq!(profile.path, "/logs/app.log");
+    assert_eq!(
+        profile.known_hosts.as_deref(),
+        Some(directory.path().join("known_hosts").as_path())
+    );
+    assert_eq!(profile.password.as_deref(), Some("example"));
+    fs::write(&path, format!("{config}password='private-example\n")).unwrap();
+    let message = Config::load(&path, true).err().unwrap().to_string();
+    assert!(!message.contains("private-example"));
+}
