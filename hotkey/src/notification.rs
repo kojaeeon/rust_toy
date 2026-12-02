@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::Read;
 
-pub const USAGE: &str = "Usage: hotkeys.exe notify [--title <title>] (--message <text> | --stdin)";
+pub const USAGE: &str = "Usage: hotkeys.exe run notify [--title <title>] (--msg <text> | --stdin)\nLegacy: hotkeys.exe notify [--title <title>] (--message <text> | --stdin)";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Notification {
@@ -21,8 +21,8 @@ pub fn parse(
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--title") if title.is_none() => title = Some(read_value(&mut args, "--title")?),
-            Some("--message") if message.is_none() && !from_stdin => {
-                message = Some(read_value(&mut args, "--message")?);
+            Some("--message" | "--msg") if message.is_none() && !from_stdin => {
+                message = Some(read_value(&mut args, "--msg/--message")?);
             }
             Some("--stdin") if message.is_none() && !from_stdin => from_stdin = true,
             _ => return Err(USAGE.to_owned()),

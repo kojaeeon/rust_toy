@@ -7,6 +7,8 @@
 #[cfg(any(windows, test))]
 mod config;
 #[cfg(any(windows, test))]
+mod cli;
+#[cfg(any(windows, test))]
 mod notification;
 #[cfg(any(windows, test))]
 mod registrations;
@@ -15,22 +17,23 @@ mod tray_icon;
 // Win32 FFI를 사용하는 모듈은 Windows 대상으로 빌드할 때만 포함한다.
 #[cfg(windows)]
 mod windows_app;
+#[cfg(windows)]
+mod run_action;
 
 #[cfg(windows)]
 fn main() {
-    let mut args = std::env::args_os().skip(1);
-    let result = match args.next().as_deref() {
-        None => {
+    let result = match cli::parse(std::env::args_os().skip(1), std::io::stdin().lock()) {
+        Ok(cli::Invocation::Tray) => {
             if let Err(error) = windows_app::run() {
                 windows_app::show_error(&error);
             }
             return;
         }
-        Some(command) if command == "notify" => {
-            notification::parse(args, std::io::stdin().lock())
-                .and_then(|notice| windows_app::show_notification(&notice.title, &notice.message))
-        }
-        Some(_) => Err(notification::USAGE.to_owned()),
+        Ok(cli::Invocation::Notify(notice)) => windows_app::show_notification(&notice.title, &notice.message),
+        Ok(cli::Invocation::Exe { path, args }) => run_action::launch_exe(&path, &args),
+        Ok(cli::Invocation::Url(url)) => run_action::launch_url(&url),
+        Ok(cli::Invocation::UrlWorker(url)) => { run_action::url_worker(&url); return; }
+        Err(error) => Err(error),
     };
     if let Err(error) = result {
         windows_app::show_error(&error);
