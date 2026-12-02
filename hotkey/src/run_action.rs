@@ -2,23 +2,52 @@
 use crate::cli;
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
+use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Networking::WinHttp::*;
+use windows_sys::Win32::System::Threading::{CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 pub const URL_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn launch_exe(path: &Path, args: &[OsString]) -> Result<(), String> {
-    // Command::args로 넘겨 공백·따옴표·& 등의 인수를 셸 해석 없이 유지한다.
-    Command::new(path)
-        .args(args)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn().map(|_| ()).map_err(|e| format!("Cannot start {}: {e}", path.display()))
+    // 핸들 상속을 완전히 끊는다. 호출자가 stdout을 수집해도 자식 종료를 기다리지 않는다.
+    // Windows argv 규칙으로 인용하며 cmd.exe 등 셸을 거치지 않는다.
+    let mut command = quote_arg(path.as_os_str());
+    for arg in args {
+        command.push(b' ' as u16);
+        command.extend(quote_arg(arg));
+    }
+    command.push(0);
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let started = unsafe {
+        CreateProcessW(null(), command.as_mut_ptr(), null(), null(), 0,
+            CREATE_NO_WINDOW, null(), null(), &startup, &mut process)
+    };
+    if started == 0 {
+        return Err(format!("Cannot start {}: {}", path.display(), std::io::Error::last_os_error()));
+    }
+    unsafe { CloseHandle(process.hThread); CloseHandle(process.hProcess); }
+    Ok(())
+}
+
+/// Windows CRT argv의 따옴표/역슬래시 규칙. 항상 인용하므로 빈 인수도 보존한다.
+fn quote_arg(arg: &OsStr) -> Vec<u16> {
+    let mut result = vec![b'"' as u16];
+    let mut slashes = 0;
+    for ch in arg.encode_wide() {
+        if ch == b'\\' as u16 { slashes += 1; continue; }
+        result.extend(std::iter::repeat_n(b'\\' as u16, if ch == b'"' as u16 { slashes * 2 + 1 } else { slashes }));
+        slashes = 0;
+        result.push(ch);
+    }
+    result.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
+    result.push(b'"' as u16);
+    result
 }
 
 pub fn launch_url(url: &str) -> Result<(), String> {
