@@ -72,6 +72,24 @@ pub fn show_error(text: &str) {
     }
 }
 
+/// 트레이를 시작하지 않고 호출한 프로세스에서 확인 팝업을 표시한다.
+pub fn show_notification(title: &str, message: &str) -> Result<(), String> {
+    let title = wide(title);
+    let message = wide(message);
+    let button = unsafe {
+        MessageBoxW(
+            null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND,
+        )
+    };
+    if button == 0 {
+        return Err(last_error("MessageBoxW"));
+    }
+    Ok(())
+}
+
 /// 실행 파일 옆에서 설정을 읽은 뒤 Win32 창과 메시지 루프를 시작한다.
 pub fn run() -> Result<(), String> {
     let mut config_path = std::env::current_exe().map_err(|error| error.to_string())?;

@@ -39,6 +39,25 @@ PageDown, Insert, Delete를 지정할 수 있습니다. Windows가 예약한 F12
 취소합니다. Windows의 입력 권한 제한 때문에 일반 권한으로 실행한 Hotkeys는
 관리자 권한으로 실행 중인 앱에 입력을 보낼 수 없습니다.
 
+## 외부 스크립트에서 알림 띄우기
+
+`notify` 명령을 호출하면 현재 Windows 데스크톱에 확인 팝업이 열립니다.
+트레이 실행이나 `hotkeys.toml`이 필요 없으며, 확인을 누르면 알림 프로세스가 종료됩니다.
+`--title`을 생략하면 제목은 `Hotkeys`입니다.
+
+```powershell
+Start-Process -FilePath .\hotkeys.exe -ArgumentList 'notify --title "배포 완료" --message "변경 파일 3개를 전송했습니다."' -Wait
+```
+
+여러 줄 본문은 `--stdin`으로 UTF-8 표준 입력을 전달하세요.
+
+```powershell
+cmd.exe /d /c '.\hotkeys.exe notify --title "배치 실행 결과" --stdin < result.txt'
+```
+
+위 예시의 `result.txt`는 UTF-8로 저장하세요.
+입력 오류가 있으면 오류 팝업을 표시하고 종료 코드 1을 반환합니다.
+
 ## 트레이 아이콘
 
 기본 아이콘은 **키캡 + 번개(1번 시안)**이며 EXE에 내장되어 있습니다.

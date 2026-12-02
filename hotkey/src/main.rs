@@ -7,6 +7,8 @@
 #[cfg(any(windows, test))]
 mod config;
 #[cfg(any(windows, test))]
+mod notification;
+#[cfg(any(windows, test))]
 mod registrations;
 #[cfg(any(windows, test))]
 mod tray_icon;
@@ -16,9 +18,23 @@ mod windows_app;
 
 #[cfg(windows)]
 fn main() {
-    // 정상 종료에는 팝업이 없다. 시작이나 메시지 루프에서 전달된 오류만 보여 준다.
-    if let Err(error) = windows_app::run() {
+    let mut args = std::env::args_os().skip(1);
+    let result = match args.next().as_deref() {
+        None => {
+            if let Err(error) = windows_app::run() {
+                windows_app::show_error(&error);
+            }
+            return;
+        }
+        Some(command) if command == "notify" => {
+            notification::parse(args, std::io::stdin().lock())
+                .and_then(|notice| windows_app::show_notification(&notice.title, &notice.message))
+        }
+        Some(_) => Err(notification::USAGE.to_owned()),
+    };
+    if let Err(error) = result {
         windows_app::show_error(&error);
+        std::process::exit(1);
     }
 }
 
