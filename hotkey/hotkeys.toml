@@ -19,3 +19,24 @@ send = "Ctrl+Shift+F"
 # [[hotkeys]]
 # trigger = "Ctrl+Alt+4"
 # exe = 'C:\Portable\OpenIDEA\openidea.exe'
+
+# Example: uncomment and edit the paths to run a work group.
+# [[groups]]
+# name = 'CDD 작업 시작'
+# hotkey = 'Ctrl+Alt+F9'
+#
+# [[groups.steps]]
+# name = 'CDD 프로젝트 열기'
+# program = 'C:\Portable\OpenIDEA\openidea.exe'
+# args = ['C:\work\cdd']
+#
+# [[groups.steps]]
+# name = 'WildFly 실행'
+# program = 'cmd.exe'
+# args = ['/D', '/C', 'server.bat']
+# cwd = 'C:\work\cdd'
+#
+# [[groups.steps]]
+# name = '서버 로그 열기'
+# program = 'C:\Portable\logwatch.exe'
+# args = ['C:\wildfly\standalone\log\server.log']

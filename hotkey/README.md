@@ -39,6 +39,37 @@ PageDown, Insert, Delete를 지정할 수 있습니다. Windows가 예약한 F12
 취소합니다. Windows의 입력 권한 제한 때문에 일반 권한으로 실행한 Hotkeys는
 관리자 권한으로 실행 중인 앱에 입력을 보낼 수 없습니다.
 
+## 작업 묶음 실행
+
+`hotkeys.toml`에 `[[groups]]`를 추가하고 트레이에서 **Reload settings**를 누르세요.
+지정한 단축키 또는 **Run group** 메뉴에서 묶음을 실행할 수 있습니다.
+묶음 이름과 단축키는 각각 고유해야 합니다. 기존 핫키의 `trigger`와도 단축키가 겹치면 안 됩니다.
+
+```toml
+[[groups]]
+name = 'CDD 빌드와 배포'
+hotkey = 'Ctrl+Alt+F9'
+
+[[groups.steps]]
+name = '빌드'
+program = 'cmd.exe'
+args = ['/D', '/C', 'mvnw.cmd', 'package']
+cwd = 'C:\work\cdd'
+wait = true
+
+[[groups.steps]]
+name = '배포'
+program = 'cmd.exe'
+args = ['/D', '/C', 'deploy.bat']
+cwd = 'C:\work\cdd'
+```
+
+- 설정에 적힌 순서대로 프로그램을 시작합니다. `wait` 기본값은 `false`이며, 프로세스를 시작하면 바로 다음 단계로 넘어갑니다.
+- `wait = true`는 프로세스가 종료 코드 0으로 끝나야 다음 단계로 넘어갑니다. 앱이나 서버처럼 계속 실행하는 단계는 기본값을 사용하세요.
+- 실행을 시작할 수 없거나 대기하는 단계가 실패하면 묶음을 중단하고 단계 이름과 오류를 표시합니다. 단계 진행 중 같은 묶음을 다시 호출해도 중복 실행하지 않습니다.
+- `program`에는 EXE 경로를 지정합니다. 경로가 포함된 상대 경로는 `hotkeys.toml` 기준이며, `cmd.exe`처럼 이름만 지정하면 Windows가 실행 파일을 검색합니다. 배치 파일은 예제처럼 `cmd.exe`를 통해 실행하세요.
+- `cwd`는 각 단계의 작업 폴더입니다. 상대 경로는 `hotkeys.toml` 기준입니다. 생략하면 EXE 경로를 지정한 경우 그 EXE의 폴더를 사용하고, 이름만 지정한 경우 설정 파일 폴더를 사용합니다.
+
 ## 외부 스크립트에서 알림 띄우기
 
 `notify` 명령을 호출하면 현재 Windows 데스크톱에 확인 팝업이 열립니다.
@@ -104,6 +135,7 @@ Copy-Item ./hotkeys.toml ./target/x86_64-pc-windows-msvc/release/
 |---|---|
 | Open settings | hotkeys.toml 열기 |
 | Reload settings | 저장한 단축키·동작·아이콘 설정 다시 읽기 |
+| Run group | 설정에 등록된 작업 묶음 실행 |
 | Pause hotkeys | 모든 핫키 등록과 대기 중 입력을 해제 |
 | Resume hotkeys | 현재 설정으로 핫키 재등록 |
 | Exit | 종료 |

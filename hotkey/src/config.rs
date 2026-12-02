@@ -23,6 +23,7 @@ pub enum Action {
     Text(String),
     Send(Chord),
     Launch(PathBuf),
+    Group(Group),
 }
 
 #[derive(Debug)]
@@ -39,7 +40,10 @@ pub struct Binding {
 struct Config {
     #[serde(default)]
     tray: TrayConfig,
+    #[serde(default)]
     hotkeys: Vec<Entry>,
+    #[serde(default)]
+    groups: Vec<GroupEntry>,
 }
 
 /// 아이콘을 생략하면 실행 파일에 내장한 기본 아이콘을 사용한다.
@@ -77,6 +81,45 @@ struct Entry {
     text: Option<String>,
     send: Option<String>,
     exe: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupEntry {
+    hotkey: String,
+    name: String,
+    steps: Vec<GroupStep>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Group {
+    pub name: String,
+    pub steps: Vec<GroupStep>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupStep {
+    pub name: String,
+    pub program: PathBuf,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+    #[serde(default)]
+    pub wait: bool,
+}
+
+fn register_trigger(triggers: &mut HashSet<Chord>, trigger: &str) -> Result<Chord, String> {
+    let chord = parse_chord(trigger)?;
+    if chord.modifiers == 0 || chord.key == 0x7B {
+        return Err(format!(
+            "Use a modifier and avoid F12 in trigger {trigger:?}."
+        ));
+    }
+    if !triggers.insert(chord) {
+        return Err(format!("Duplicate trigger {trigger:?}."));
+    }
+    Ok(chord)
 }
 
 // 마지막 토큰이 주키다. 뒤에서부터 읽으면 앞쪽의 보조키를 순서와 무관하게 합칠 수 있다.
@@ -140,26 +183,14 @@ fn key_code(name: &str) -> Option<u16> {
 /// TOML 문법 검사에 이어 트리거와 동작의 의미를 검증한다.
 pub fn parse(source: &str) -> Result<Settings, String> {
     let config: Config = toml::from_str(source).map_err(|error| error.to_string())?;
-    if config.hotkeys.is_empty() {
-        return Err("Add at least one [[hotkeys]] entry.".into());
+    if config.hotkeys.is_empty() && config.groups.is_empty() {
+        return Err("Add at least one [[hotkeys]] or [[groups]] entry.".into());
     }
 
     let mut triggers = HashSet::new();
-    let mut bindings = Vec::with_capacity(config.hotkeys.len());
-    // Vec을 값으로 순회해 Entry를 소유한다. String 필드를 복제 없이 Binding으로 옮길 수 있다.
+    let mut bindings = Vec::with_capacity(config.hotkeys.len() + config.groups.len());
     for entry in config.hotkeys {
-        let chord = parse_chord(&entry.trigger)?;
-        // 시스템에 등록하는 트리거에만 보조키를 강제하고 예약된 F12를 막는다.
-        if chord.modifiers == 0 || chord.key == 0x7B {
-            return Err(format!(
-                "Use a modifier and avoid F12 in trigger {:?}.",
-                entry.trigger
-            ));
-        }
-        // insert는 이미 같은 키가 있었다면 false. 대소문자와 보조키 순서는 파싱 때 정규화했다.
-        if !triggers.insert(chord) {
-            return Err(format!("Duplicate trigger {:?}.", entry.trigger));
-        }
+        let chord = register_trigger(&mut triggers, &entry.trigger)?;
         // 각 트리거에는 입력 또는 프로그램 실행 중 한 동작만 연결한다.
         let action = match (entry.text, entry.send, entry.exe) {
             (Some(text), None, None) if !text.is_empty() => Action::Text(text),
@@ -181,6 +212,41 @@ pub fn parse(source: &str) -> Result<Settings, String> {
             action,
         });
     }
+    let mut group_names = HashSet::new();
+    for group in config.groups {
+        let name = group.name.trim().to_owned();
+        if !valid_name(&group.name) || !group_names.insert(name.clone()) {
+            return Err(format!("Invalid or duplicate group name {:?}.", group.name));
+        }
+        if group.steps.is_empty() {
+            return Err(format!("Add at least one step to group {:?}.", group.name));
+        }
+        for (index, step) in group.steps.iter().enumerate() {
+            if !valid_name(&step.name)
+                || !is_exe_path(&step.program)
+                || step.args.iter().any(|arg| arg.contains('\0'))
+                || step.cwd.as_ref().is_some_and(|path| {
+                    path.as_os_str().is_empty() || path.as_os_str().to_string_lossy().contains('\0')
+                })
+            {
+                return Err(format!(
+                    "Invalid name, .exe program, args, or cwd in group {:?}, step {}.",
+                    group.name,
+                    index + 1
+                ));
+            }
+        }
+        let chord = register_trigger(&mut triggers, &group.hotkey)?;
+        bindings.push(Binding {
+            chord,
+            name: group.hotkey,
+            action: Action::Group(Group {
+                name,
+                steps: group.steps,
+            }),
+        });
+    }
+
     // 전체 트리거 집합이 완성된 뒤 전송 키와 비교해야 뒤쪽에 정의한 트리거도 잡을 수 있다.
     for binding in &bindings {
         if let Action::Send(output) = &binding.action {
@@ -196,6 +262,10 @@ pub fn parse(source: &str) -> Result<Settings, String> {
         bindings,
         tray: config.tray,
     })
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
 
 fn is_exe_path(path: &Path) -> bool {
@@ -268,6 +338,53 @@ mod tests {
         .is_err());
         assert!(parse("[[hotkeys]]\ntrigger = 'F5'\ntext = 'x'").is_err());
         assert!(parse("[[hotkeys]]\ntrigger = 'Ctrl+F12'\ntext = 'x'").is_err());
+    }
+
+    const GROUP: &str = r"
+[[groups]]
+name = 'CDD 작업 시작'
+hotkey = 'Ctrl+Alt+F9'
+
+[[groups.steps]]
+name = '배포 준비'
+program = 'cmd.exe'
+args = ['/D', '/C', 'server.bat']
+cwd = 'app'
+wait = true
+
+[[groups.steps]]
+name = '로그 열기'
+program = 'tools/logwatch.exe'
+";
+
+    #[test]
+    fn parses_group_only_settings_in_step_order() {
+        let settings = parse(GROUP).unwrap();
+        let [binding] = settings.bindings.as_slice() else {
+            panic!("expected one binding")
+        };
+        assert_eq!(binding.name, "Ctrl+Alt+F9");
+        let Action::Group(group) = &binding.action else {
+            panic!("expected a group")
+        };
+        assert_eq!(group.name, "CDD 작업 시작");
+        assert_eq!(group.steps[0].name, "배포 준비");
+        assert_eq!(group.steps[0].args, ["/D", "/C", "server.bat"]);
+        assert_eq!(group.steps[0].cwd.as_deref(), Some(Path::new("app")));
+        assert!(group.steps[0].wait);
+        assert_eq!(group.steps[1].program, Path::new("tools/logwatch.exe"));
+        assert!(!group.steps[1].wait);
+    }
+
+    #[test]
+    fn rejects_group_trigger_conflicts_and_invalid_steps() {
+        let conflict = "[[hotkeys]]\ntrigger = 'Alt+Ctrl+F9'\ntext = 'x'";
+        assert!(parse(&format!("{GROUP}{conflict}")).is_err());
+        let output_conflict = "[[hotkeys]]\ntrigger = 'Ctrl+K'\nsend = 'Ctrl+Alt+F9'";
+        assert!(parse(&format!("{GROUP}{output_conflict}")).is_err());
+        assert!(parse(&GROUP.replace("tools/logwatch.exe", "tool.bat")).is_err());
+        assert!(parse(&GROUP.replace("wait = true", "wat = true")).is_err());
+        assert!(parse("[[groups]]\nname = 'Empty'\nhotkey = 'Alt+F9'\nsteps = []").is_err());
     }
 
     #[test]

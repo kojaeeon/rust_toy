@@ -1,8 +1,9 @@
 //! 숨은 Win32 창, 트레이 아이콘, 전역 단축키와 입력 전송을 관리한다.
 
-use crate::config::{self, Action, Binding, ALT, CTRL, SHIFT, WIN};
-use crate::tray_icon::TrayIcon;
+use crate::config::{self, Action, Binding, Group, GroupStep, ALT, CTRL, SHIFT, WIN};
 use crate::registrations::Registrations;
+use crate::tray_icon::TrayIcon;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -11,6 +12,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -26,6 +28,7 @@ const EDIT: usize = 1;
 const EXIT: usize = 2;
 const RELOAD: usize = 3;
 const TOGGLE_PAUSE: usize = 4;
+const FIRST_GROUP: usize = 5;
 const MODIFIERS: [(u32, u16); 4] = [
     (CTRL, VK_CONTROL),
     (ALT, VK_MENU),
@@ -49,6 +52,7 @@ struct State {
     config_path: PathBuf,
     pending: Option<Pending>,
     taskbar_created: u32,
+    running_groups: HashMap<String, JoinHandle<()>>,
 }
 
 // W 접미사 Win32 API에 전달할 UTF-16 문자열. 끝의 0은 C 문자열의 종료 표시다.
@@ -107,6 +111,7 @@ pub fn run() -> Result<(), String> {
         config_path,
         pending: None,
         taskbar_created: 0,
+        running_groups: HashMap::new(),
     };
     unsafe { run_window(&mut state) }
 }
@@ -194,9 +199,9 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let state = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut State;
+    let state_ptr = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut State;
     // 창 생성·종료 중에는 상태 포인터가 비어 있을 수 있다. 기본 창 프로시저에 위임한다.
-    let Some(state) = state.as_mut() else {
+    let Some(state) = state_ptr.as_mut() else {
         return DefWindowProcW(window, message, wparam, lparam);
     };
     match message {
@@ -210,6 +215,10 @@ unsafe extern "system" fn window_proc(
                     {
                         show_error(&format!("Cannot start {}: {error}", exe.display()));
                     }
+                    return 0;
+                }
+                if let Action::Group(group) = &state.bindings[index].action {
+                    start_group(group, &state.config_path, &mut state.running_groups);
                     return 0;
                 }
                 let target = GetForegroundWindow();
@@ -245,7 +254,25 @@ unsafe extern "system" fn window_proc(
         TRAY_MESSAGE if lparam as u32 == WM_RBUTTONUP || lparam as u32 == WM_CONTEXTMENU => {
             // TrackPopupMenu가 중첩 메시지를 처리하는 동안 State를 빌리지 않는다.
             let paused = state.paused;
-            show_tray_menu(window, paused);
+            let names: Vec<_> = state
+                .bindings
+                .iter()
+                .filter_map(|binding| match &binding.action {
+                    Action::Group(group) => Some(group.name.clone()),
+                    _ => None,
+                })
+                .collect();
+            if let Some(name) = show_tray_menu(window, paused, &names) {
+                // 중첩 루프에서 설정을 다시 읽었을 수 있어 현재 묶음을 이름으로 찾는다.
+                let state = &mut *state_ptr;
+                let group = state.bindings.iter().find_map(|binding| match &binding.action {
+                    Action::Group(group) if group.name == name => Some(group),
+                    _ => None,
+                });
+                if let Some(group) = group {
+                    start_group(group, &state.config_path, &mut state.running_groups);
+                }
+            }
         }
         WM_COMMAND => {
             match wparam & 0xffff {
@@ -280,12 +307,16 @@ unsafe extern "system" fn window_proc(
     0
 }
 
-fn launch_command(exe: &Path, config_path: &Path) -> io::Result<Command> {
-    let exe = if exe.is_absolute() {
-        exe.to_path_buf()
+fn resolve_from_config(path: &Path, config_path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
     } else {
-        config_path.with_file_name(exe)
-    };
+        config_path.with_file_name(path)
+    }
+}
+
+fn launch_command(exe: &Path, config_path: &Path) -> io::Result<Command> {
+    let exe = resolve_from_config(exe, config_path);
     let folder = exe.parent().filter(|_| exe.is_absolute()).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -295,6 +326,74 @@ fn launch_command(exe: &Path, config_path: &Path) -> io::Result<Command> {
     let mut command = Command::new(&exe);
     command.current_dir(folder);
     Ok(command)
+}
+
+fn group_command(step: &GroupStep, config_path: &Path) -> io::Result<Command> {
+    let mut command = if step.program.parent() == Some(Path::new("")) {
+        let mut command = Command::new(&step.program);
+        command.current_dir(config_path.with_file_name("."));
+        command
+    } else {
+        launch_command(&step.program, config_path)?
+    };
+    if let Some(cwd) = &step.cwd {
+        let cwd = resolve_from_config(cwd, config_path);
+        if !cwd.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cwd must resolve to an absolute path",
+            ));
+        }
+        command.current_dir(cwd);
+    }
+    command.args(&step.args);
+    Ok(command)
+}
+
+fn run_group(group: &Group, config_path: &Path) -> Result<(), String> {
+    for (index, step) in group.steps.iter().enumerate() {
+        let result = (|| {
+            let mut command = group_command(step, config_path)?;
+            if step.wait {
+                let status = command.status()?;
+                if !status.success() {
+                    return Err(io::Error::other(format!("Process ended with {status}")));
+                }
+            } else {
+                command.spawn()?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            return Err(format!(
+                "{} · Step {} ({}): {error}",
+                group.name,
+                index + 1,
+                step.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn start_group(group: &Group, config_path: &Path, running: &mut HashMap<String, JoinHandle<()>>) {
+    running.retain(|_, worker| !worker.is_finished());
+    if running.contains_key(&group.name) {
+        return;
+    }
+    let name = group.name.clone();
+    let group = group.clone();
+    let config_path = config_path.to_path_buf();
+    match thread::Builder::new().spawn(move || {
+        if let Err(error) = run_group(&group, &config_path) {
+            show_error(&error);
+        }
+    }) {
+        Ok(worker) => {
+            running.insert(name, worker);
+        }
+        Err(error) => show_error(&format!("Cannot start {name}: {error}")),
+    }
 }
 
 #[cfg(test)]
@@ -320,6 +419,51 @@ mod launch_tests {
     }
 
     #[test]
+    fn group_step_args_and_cwd_use_the_config_directory() {
+        let step = GroupStep {
+            name: "Open logs".into(),
+            program: PathBuf::from(r"tools\logwatch.exe"),
+            args: vec![r"logs\server log.txt".into()],
+            cwd: Some(PathBuf::from("server")),
+            wait: false,
+        };
+        let command = group_command(&step, Path::new(r"C:\Hotkeys\hotkeys.toml")).unwrap();
+        assert_eq!(command.get_program(), OsStr::new(r"C:\Hotkeys\tools\logwatch.exe"));
+        assert_eq!(command.get_current_dir(), Some(Path::new(r"C:\Hotkeys\server")));
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [OsStr::new(r"logs\server log.txt")]);
+    }
+
+    #[test]
+    fn waited_exit_controls_whether_the_next_step_is_started() {
+        let folder = std::env::temp_dir();
+        let mut group = Group {
+            name: "Deployment".into(),
+            steps: vec![
+                GroupStep {
+                    name: "Build".into(),
+                    program: "cmd.exe".into(),
+                    args: ["/D", "/C", "exit", "23"].map(str::to_owned).to_vec(),
+                    cwd: None,
+                    wait: true,
+                },
+                GroupStep {
+                    name: "Deploy".into(),
+                    program: folder.join("hotkeys-test-missing").join("deploy.exe"),
+                    args: vec![],
+                    cwd: None,
+                    wait: false,
+                },
+            ],
+        };
+        let config = folder.join("hotkeys.toml");
+        let error = run_group(&group, &config).unwrap_err();
+        assert!(error.contains("Step 1 (Build)") && error.contains("23"), "{error}");
+        group.steps[0].args[3] = "0".into();
+        let error = run_group(&group, &config).unwrap_err();
+        assert!(error.contains("Step 2 (Deploy)"), "{error}");
+    }
+
+    #[test]
     fn windows_child_starts_in_the_exe_directory() {
         let root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
         let exe = root.join(r"System32\cmd.exe");
@@ -332,25 +476,44 @@ mod launch_tests {
     }
 }
 
-unsafe fn show_tray_menu(window: HWND, paused: bool) {
+unsafe fn show_tray_menu(window: HWND, paused: bool, names: &[String]) -> Option<&str> {
     let menu = CreatePopupMenu();
-    if menu.is_null() { return; }
+    if menu.is_null() { return None; }
     AppendMenuW(menu, MF_STRING, EDIT, wide("Open settings").as_ptr());
     AppendMenuW(menu, MF_STRING, RELOAD, wide("Reload settings").as_ptr());
     AppendMenuW(menu, MF_STRING, TOGGLE_PAUSE,
         wide(if paused { "Resume hotkeys" } else { "Pause hotkeys" }).as_ptr());
+    if !names.is_empty() {
+        let groups = CreatePopupMenu();
+        if !groups.is_null() {
+            for (index, name) in names.iter().enumerate() {
+                let label = name.replace('&', "&&");
+                AppendMenuW(groups, MF_STRING, FIRST_GROUP + index, wide(label).as_ptr());
+            }
+            if AppendMenuW(menu, MF_POPUP, groups as usize, wide("Run group").as_ptr()) == 0 {
+                DestroyMenu(groups);
+            }
+        }
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, null());
     AppendMenuW(menu, MF_STRING, EXIT, wide("Exit").as_ptr());
+    let mut selected = 0;
     let mut point: POINT = zeroed();
     if GetCursorPos(&mut point) != 0 {
         SetForegroundWindow(window);
-        let selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
             point.x, point.y, 0, window, null());
         // 메뉴를 닫은 뒤 별도 메시지에서 상태를 변경한다.
         PostMessageW(window, WM_NULL, 0, 0);
-        if selected != 0 { PostMessageW(window, WM_COMMAND, selected as usize, 0); }
+        if (1..FIRST_GROUP).contains(&(selected as usize)) {
+            PostMessageW(window, WM_COMMAND, selected as usize, 0);
+        }
     }
     DestroyMenu(menu);
+    (selected as usize)
+        .checked_sub(FIRST_GROUP)
+        .and_then(|index| names.get(index))
+        .map(String::as_str)
 }
 
 unsafe fn open_settings(window: HWND, config_path: PathBuf) {
@@ -460,7 +623,7 @@ unsafe fn send_action(action: &Action) -> bool {
                 events.push(input(key, 0, key_flags(key) | KEYEVENTF_KEYUP));
             }
         }
-        Action::Launch(_) => return false,
+        Action::Launch(_) | Action::Group(_) => return false,
     }
     // 반환값은 실제로 큐에 추가된 이벤트 수다. 일부만 추가되어도 실패로 판단한다.
     SendInput(
