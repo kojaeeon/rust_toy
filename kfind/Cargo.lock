@@ -2327,8 +2327,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "toy-everything"
-version = "0.1.1"
+name = "kfind"
+version = "0.2.0"
 dependencies = [
  "eframe",
 ]

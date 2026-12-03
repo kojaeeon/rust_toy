@@ -5,7 +5,7 @@
 | 프로젝트 | 설명 |
 |---|---|
 | [hotkey](hotkey/) | Windows 단축키 도구 |
-| [everything](everything/) | 파일명·경로 검색용 Rust 데스크톱 앱 (초기 버전) |
+| [kfind](kfind/) | CLI로 색인하고 앱에서 파일명·경로를 빠르게 검색 |
 | [logwatch](logwatch/) | Java·SQL·XML 로그를 실시간으로 검색하고 확인하는 터미널 뷰어 |
 
 ## Rust 학습

@@ -4,11 +4,11 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{ntfs, walk, Entry, Query};
+use crate::{ntfs, walk, Entry, Index, Query};
 
 const MAGIC: &[u8; 8] = b"TOYNTFS1";
 const FOLDER_MAGIC: &[u8; 8] = b"TOYFOLD1";
-const FOLDER_INDEX: &str = "toy-everything-folders.idx";
+const FOLDER_INDEX: &str = "kfind-folders.idx";
 const END: u8 = 0xff;
 const MAX_PATH_BYTES: usize = 128 * 1024;
 
@@ -16,23 +16,65 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn index_dir(exe_dir: &Path, portable: bool) -> io::Result<PathBuf> {
-    if portable || exe_dir.join("toy-everything.portable").is_file() {
-        return Ok(exe_dir.to_owned());
+struct IndexPaths {
+    current: PathBuf,
+    legacy: PathBuf,
+}
+
+fn index_paths(exe_dir: &Path, portable: bool) -> io::Result<IndexPaths> {
+    if portable
+        || ["kfind.portable", "toy-everything.portable"]
+            .iter()
+            .any(|name| exe_dir.join(name).is_file())
+    {
+        return Ok(IndexPaths {
+            current: exe_dir.to_owned(),
+            legacy: exe_dir.to_owned(),
+        });
     }
-    std::env::var_os("LOCALAPPDATA")
+    let local = std::env::var_os("LOCALAPPDATA")
         .filter(|p| !p.is_empty())
-        .map(|p| PathBuf::from(p).join("ToyEverything"))
+        .map(PathBuf::from)
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "Use --portable when LOCALAPPDATA is unavailable",
             )
-        })
+        })?;
+    Ok(IndexPaths {
+        current: local.join("kfind"),
+        legacy: local.join("ToyEverything"),
+    })
 }
 
+fn executable_index_paths(portable: bool) -> io::Result<IndexPaths> {
+    let exe = std::env::current_exe()?;
+    index_paths(
+        exe.parent()
+            .ok_or_else(|| invalid("Cannot locate the executable directory"))?,
+        portable,
+    )
+}
+
+#[cfg(any(windows, test))]
 fn index_file(directory: &Path, drive: char) -> PathBuf {
-    directory.join(format!("toy-everything-{drive}.idx"))
+    directory.join(format!("kfind-{drive}.idx"))
+}
+
+impl IndexPaths {
+    fn open(&self, suffix: &str) -> io::Result<Option<(BufReader<File>, PathBuf)>> {
+        for path in [
+            self.current.join(format!("kfind-{suffix}.idx")),
+            self.legacy.join(format!("toy-everything-{suffix}.idx")),
+        ] {
+            match File::open(&path) {
+                Ok(file) => return Ok(Some((BufReader::new(file), path))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn write_header(out: &mut impl Write, magic: &[u8; 8], serial: u32) -> io::Result<()> {
@@ -61,19 +103,16 @@ fn read_header(input: &mut impl Read, magic: &[u8; 8]) -> io::Result<u32> {
     Ok(u32::from_le_bytes(header[8..].try_into().unwrap()))
 }
 
-fn find_matches(
+fn read_records(
     input: &mut impl Read,
-    query: &WhereQuery,
-    stdout: &mut impl Write,
-    mut seen: Option<&mut HashSet<String>>,
-) -> io::Result<usize> {
-    let mut matches = 0;
+    mut visit: impl FnMut(&str, bool) -> io::Result<()>,
+) -> io::Result<()> {
     let mut bytes = Vec::new();
     loop {
         let mut tag = [0];
         input.read_exact(&mut tag)?;
         match tag[0] {
-            END => return Ok(matches),
+            END => return Ok(()),
             0 | 1 => (),
             _ => return Err(invalid("Invalid index entry type")),
         }
@@ -90,7 +129,20 @@ fn find_matches(
         if path.chars().any(char::is_control) {
             return Err(invalid("Invalid index path"));
         }
-        if query.matches(path, tag[0] == 1)
+        visit(path, tag[0] == 1)?;
+    }
+}
+
+#[cfg(test)]
+fn find_matches(
+    input: &mut impl Read,
+    query: &WhereQuery,
+    stdout: &mut impl Write,
+    mut seen: Option<&mut HashSet<String>>,
+) -> io::Result<usize> {
+    let mut matches = 0;
+    read_records(input, |path, directory| {
+        if query.matches(path, directory)
             && seen
                 .as_mut()
                 .is_none_or(|paths| paths.insert(path.to_owned()))
@@ -98,7 +150,9 @@ fn find_matches(
             writeln!(stdout, "{path}")?;
             matches += 1;
         }
-    }
+        Ok(())
+    })?;
+    Ok(matches)
 }
 
 fn write_index<T>(
@@ -116,10 +170,7 @@ fn write_index<T>(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let tmp = directory.join(format!(
-        ".toy-everything-{}-{stamp}.tmp",
-        std::process::id()
-    ));
+    let tmp = directory.join(format!(".kfind-{}-{stamp}.tmp", std::process::id()));
     let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
         let mut buffer = BufWriter::new(file);
@@ -158,6 +209,7 @@ fn index_folders(directory: &Path, roots: &[String]) -> io::Result<usize> {
         ));
     }
     let target = directory.join(FOLDER_INDEX);
+    let old_target = directory.join("toy-everything-folders.idx");
     let (count, skipped) = write_index(&target, FOLDER_MAGIC, 0, |buffer, temporary| {
         let mut count = 0;
         let mut skipped = 0;
@@ -175,7 +227,7 @@ fn index_folders(directory: &Path, roots: &[String]) -> io::Result<usize> {
             let root = &expanded;
             eprintln!("Indexing {root} ...");
             let walk_skipped = walk(Path::new(root), |path, is_dir, _| {
-                if path == target || path == temporary {
+                if path == target || path == temporary || path == old_target {
                     return Ok(());
                 }
                 match write_record(buffer, &path, is_dir) {
@@ -252,7 +304,7 @@ fn volume_matches(_drive: char, _serial: u32) -> bool {
     true
 }
 
-enum WhereQuery {
+pub enum WhereQuery {
     Text(Query),
     Glob { pattern: Vec<char>, full_path: bool },
 }
@@ -262,6 +314,65 @@ fn fold_path(value: &str) -> String {
 }
 
 impl WhereQuery {
+    pub fn desktop(input: &str) -> Self {
+        let input = input.trim();
+        if let Some(query) = Self::wildcard(input) {
+            query
+        } else {
+            Self::Text(Query::parse(input))
+        }
+    }
+
+    fn wildcard(input: &str) -> Option<Self> {
+        if !input.contains(['*', '?'])
+            || input.contains('"')
+            || ["ext:", "path:", "file:", "folder:"]
+                .iter()
+                .any(|prefix| input.to_ascii_lowercase().starts_with(prefix))
+        {
+            return None;
+        }
+        Some(Self::Glob {
+            pattern: fold_path(input).chars().collect(),
+            full_path: input.contains(['\\', '/']),
+        })
+    }
+
+    pub fn matches_entry(&self, entry: &Entry) -> bool {
+        match self {
+            Self::Text(query) => query.matches(entry),
+            Self::Glob { pattern, full_path } => glob(
+                pattern,
+                &if *full_path {
+                    &entry.path_key
+                } else {
+                    &entry.name_key
+                }
+                .chars()
+                .collect::<Vec<_>>(),
+            ),
+        }
+    }
+
+    pub fn highlights(&self, name: &str) -> Vec<std::ops::Range<usize>> {
+        match self {
+            Self::Text(query) => crate::highlight_ranges(name, &query.names),
+            Self::Glob { pattern, full_path } => {
+                let start = if *full_path {
+                    pattern.iter().rposition(|c| *c == '/').map_or(0, |n| n + 1)
+                } else {
+                    0
+                };
+                let terms: Vec<String> = pattern[start..]
+                    .split(|c| matches!(*c, '*' | '?'))
+                    .filter(|part| !part.is_empty())
+                    .map(|part| part.iter().collect())
+                    .collect();
+                crate::highlight_ranges(name, &terms)
+            }
+        }
+    }
+
     fn parse(args: &[String]) -> io::Result<Self> {
         if args.is_empty() || args.iter().all(|s| s.trim().is_empty()) {
             return Err(io::Error::new(
@@ -270,16 +381,8 @@ impl WhereQuery {
             ));
         }
         if let [single] = args {
-            if single.contains(['*', '?'])
-                && !["ext:", "path:", "file:", "folder:"]
-                    .iter()
-                    .any(|p| single.starts_with(p))
-            {
-                let full_path = single.contains(['\\', '/']);
-                return Ok(Self::Glob {
-                    pattern: fold_path(single).chars().collect(),
-                    full_path,
-                });
+            if let Some(query) = Self::wildcard(single) {
+                return Ok(query);
             }
         }
         // One shell-quoted string with no filters is a filename phrase.
@@ -338,49 +441,96 @@ fn glob(pattern: &[char], text: &[char]) -> bool {
     pattern[p..].iter().all(|&ch| ch == '*')
 }
 
-fn where_index(directory: &Path, args: &[String]) -> io::Result<i32> {
-    let query = WhereQuery::parse(args)?;
-    let mut output = BufWriter::new(io::stdout().lock());
-    let mut matches = 0;
-    let mut read_drives = 0;
-    let folder = match File::open(directory.join(FOLDER_INDEX)) {
-        Ok(file) => Some(BufReader::new(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    let mut seen = folder.as_ref().map(|_| HashSet::new());
-    for drive in 'A'..='Z' {
-        let mut input = match File::open(index_file(directory, drive)) {
-            Ok(file) => BufReader::new(file),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        let serial = read_header(&mut input, MAGIC)?;
-        if !volume_matches(drive, serial) {
+fn visit_indexes(
+    paths: &IndexPaths,
+    mut visit: impl FnMut(&str, bool) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut read = 0;
+    for (suffix, drive) in ('A'..='Z')
+        .map(|d| (d.to_string(), Some(d)))
+        .chain(std::iter::once(("folders".into(), None)))
+    {
+        let Some((mut input, path)) = paths.open(&suffix)? else {
             continue;
-        }
-        matches += find_matches(&mut input, &query, &mut output, seen.as_mut())?;
-        read_drives += 1;
+        };
+        let result = (|| -> io::Result<()> {
+            let serial = read_header(
+                &mut input,
+                if drive.is_some() { MAGIC } else { FOLDER_MAGIC },
+            )?;
+            if drive.is_some_and(|d| !volume_matches(d, serial)) {
+                return Ok(());
+            }
+            read_records(&mut input, &mut visit)?;
+            read += 1;
+            Ok(())
+        })();
+        result.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     }
-    if let Some(mut input) = folder {
-        read_header(&mut input, FOLDER_MAGIC)?;
-        matches += find_matches(&mut input, &query, &mut output, seen.as_mut())?;
-        read_drives += 1;
-    }
-    output.flush()?;
-    if read_drives == 0 {
+    if read == 0 {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!(
                 "No usable index in {}; run --index-folder or --index-ntfs first",
-                directory.display()
+                paths.current.display()
             ),
         ));
     }
-    Ok(if matches == 0 { 1 } else { 0 })
+    Ok(())
 }
 
-/// Return None for the original desktop invocation, including a folder argument.
+/// Open existing CLI snapshots without accessing original file contents or rebuilding an index.
+pub fn desktop_index(portable: bool) -> io::Result<Index> {
+    load_index(&executable_index_paths(portable)?)
+}
+
+fn load_index(paths: &IndexPaths) -> io::Result<Index> {
+    let mut index = Index::default();
+    visit_indexes(paths, |path, directory| {
+        index
+            .entries
+            .push(Entry::new(PathBuf::from(path), directory, None));
+        Ok(())
+    })?;
+    index.entries.sort_unstable_by(|a, b| {
+        a.name_key
+            .cmp(&b.name_key)
+            .then_with(|| a.path_key.cmp(&b.path_key))
+    });
+    index.entries.dedup_by(|a, b| {
+        #[cfg(windows)]
+        {
+            a.path_key == b.path_key
+        }
+        #[cfg(not(windows))]
+        {
+            a.path == b.path
+        }
+    });
+    Ok(index)
+}
+
+fn where_index(paths: &IndexPaths, args: &[String]) -> io::Result<i32> {
+    let query = WhereQuery::parse(args)?;
+    let mut output = BufWriter::new(io::stdout().lock());
+    let mut seen = HashSet::new();
+    visit_indexes(paths, |path, directory| {
+        if query.matches(path, directory) {
+            #[cfg(windows)]
+            let key = fold_path(path);
+            #[cfg(not(windows))]
+            let key = path.to_owned();
+            if seen.insert(key) {
+                writeln!(output, "{path}")?;
+            }
+        }
+        Ok(())
+    })?;
+    output.flush()?;
+    Ok(if seen.is_empty() { 1 } else { 0 })
+}
+
+/// Return None for a desktop invocation with no command.
 pub fn run_command() -> Option<i32> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     if !args.iter().any(|arg| {
@@ -411,15 +561,10 @@ pub fn run_command() -> Option<i32> {
             .split_first()
             .ok_or_else(|| invalid("Missing command"))?;
         if matches!(mode.as_str(), "--help" | "-h") {
-            println!("toy-everything [--portable] --index-ntfs [C: D: ...]\ntoy-everything [--portable] --index-folder <path> [more paths...]\ntoy-everything [--portable] where <name or pattern>");
+            println!("kfind [--portable]   (open the search window)\nkfind [--portable] --index-ntfs [C: D: ...]\nkfind [--portable] --index-folder <path> [more paths...]\nkfind [--portable] where <name or pattern>");
             return Ok(0);
         }
-        let exe = std::env::current_exe()?;
-        let directory = index_dir(
-            exe.parent()
-                .ok_or_else(|| invalid("Cannot locate the executable directory"))?,
-            portable,
-        )?;
+        let paths = executable_index_paths(portable)?;
         match mode.as_str() {
             "--index-ntfs" => {
                 let mut drives: Vec<_> = rest
@@ -428,10 +573,10 @@ pub fn run_command() -> Option<i32> {
                     .collect::<Result<_, _>>()?;
                 drives.sort_unstable();
                 drives.dedup();
-                index_ntfs(&directory, &drives)
+                index_ntfs(&paths.current, &drives)
             }
-            "--index-folder" => index_folders(&directory, rest).map(|_| 0),
-            "where" | "--where" => where_index(&directory, rest),
+            "--index-folder" => index_folders(&paths.current, rest).map(|_| 0),
+            "where" | "--where" => where_index(&paths, rest),
             _ => Err(invalid("Run --help for command syntax")),
         }
     })();
@@ -439,7 +584,7 @@ pub fn run_command() -> Option<i32> {
         Ok(status) => status,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(e) => {
-            eprintln!("toy-everything: {e}");
+            eprintln!("kfind: {e}");
             2
         }
     })
@@ -452,12 +597,9 @@ mod tests {
     #[test]
     fn uses_executable_folder_and_one_file_per_drive_in_portable_mode() {
         let root = Path::new("portable");
-        let directory = index_dir(root, true).unwrap();
+        let directory = index_paths(root, true).unwrap().current;
         assert_eq!(directory, root);
-        assert_eq!(
-            index_file(&directory, 'D'),
-            root.join("toy-everything-D.idx")
-        );
+        assert_eq!(index_file(&directory, 'D'), root.join("kfind-D.idx"));
         assert_eq!(parse_drive(r"d:\").unwrap(), 'D');
         assert!(parse_drive(r"C:\Folder").is_err());
     }
@@ -503,6 +645,64 @@ mod tests {
         )
         .is_err());
         assert_eq!(fs::read(index).unwrap(), saved);
+    }
+
+    #[test]
+    fn desktop_reuses_legacy_portable_snapshot_and_prefers_kfind_snapshot() {
+        let root = std::env::temp_dir().join(format!("kfind-migrate-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let fixture = root.join("data");
+        fs::create_dir_all(&fixture).unwrap();
+        let legacy = fixture.join("정기점검-OLD.SQL");
+        let current = fixture.join("정기점검-NEW.SQL");
+        let cache = root.join("portable");
+        fs::create_dir_all(&cache).unwrap();
+        fn save(file: &Path, paths: &[&Path]) {
+            write_index(file, FOLDER_MAGIC, 0, |out, _| {
+                for path in paths {
+                    write_record(out, path, false)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        let old_file = cache.join("toy-everything-folders.idx");
+        save(&old_file, &[&legacy, &legacy]);
+        fs::write(cache.join("toy-everything.portable"), "").unwrap();
+        let paths = index_paths(&cache, false).unwrap();
+        assert_eq!(paths.current, cache);
+        let old_bytes = fs::read(&old_file).unwrap();
+        let index = load_index(&paths).unwrap();
+        assert_eq!(index.entries.len(), 1);
+        assert_eq!(index.entries[0].path, legacy);
+        // The listed file does not exist. No original directory was scanned.
+        assert!(!legacy.exists());
+        save(&cache.join(FOLDER_INDEX), &[&current]);
+        let index = load_index(&paths).unwrap();
+        assert_eq!(index.entries.len(), 1);
+        assert_eq!(index.entries[0].path, current);
+        assert_eq!(fs::read(&old_file).unwrap(), old_bytes);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_query_highlights_only_filename_terms_at_utf8_boundaries() {
+        let file = Entry::new(PathBuf::from("정기점검/정기점검-Report.SQL"), false, None);
+        let query = WhereQuery::desktop("정기점검 report ext:sql");
+        assert!(query.matches_entry(&file));
+        let ranges = query.highlights(&file.name);
+        assert_eq!(
+            ranges
+                .iter()
+                .map(|r| &file.name[r.clone()])
+                .collect::<Vec<_>>(),
+            ["정기점검", "Report"]
+        );
+        let glob = WhereQuery::desktop("*.sql");
+        assert!(glob.matches_entry(&file));
+        assert_eq!(&file.name[glob.highlights(&file.name)[0].clone()], ".SQL");
+        let expansion = WhereQuery::desktop("i");
+        assert_eq!(&"İş.txt"[expansion.highlights("İş.txt")[0].clone()], "İ");
     }
 
     #[test]

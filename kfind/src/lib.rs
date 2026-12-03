@@ -257,5 +257,38 @@ mod tests {
     }
 }
 
+/// Return merged UTF-8 byte ranges for matched filename segments.
+fn highlight_ranges(name: &str, terms: &[String]) -> Vec<std::ops::Range<usize>> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let folded = name.to_lowercase();
+    let mut map = Vec::with_capacity(folded.len());
+    for (start, ch) in name.char_indices() {
+        let end = start + ch.len_utf8();
+        for lowered in ch.to_lowercase() {
+            map.extend(std::iter::repeat_n((start, end), lowered.len_utf8()));
+        }
+    }
+    let mut hits = Vec::new();
+    for term in terms.iter().filter(|term| !term.is_empty()) {
+        for (start, matched) in folded.match_indices(term) {
+            let end = start + matched.len() - 1;
+            if let (Some(&(first, _)), Some(&(_, last))) = (map.get(start), map.get(end)) {
+                hits.push(first..last);
+            }
+        }
+    }
+    hits.sort_unstable_by_key(|r| r.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for next in hits {
+        match merged.last_mut() {
+            Some(last) if last.end >= next.start => last.end = last.end.max(next.end),
+            _ => merged.push(next),
+        }
+    }
+    merged
+}
+
 pub mod cli;
 mod ntfs;
