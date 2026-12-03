@@ -58,6 +58,23 @@ fn skip_reparse(meta: &fs::Metadata) -> bool {
 }
 
 pub fn scan(root: &Path) -> io::Result<Index> {
+    let mut index = Index::default();
+    index.skipped = walk(root, |path, directory, size| {
+        index.entries.push(Entry::new(path, directory, size));
+        Ok(())
+    })?;
+    index.entries.sort_unstable_by(|a, b| {
+        a.name_key
+            .cmp(&b.name_key)
+            .then_with(|| a.path_key.cmp(&b.path_key))
+    });
+    Ok(index)
+}
+
+pub(crate) fn walk(
+    root: &Path,
+    mut visit: impl FnMut(PathBuf, bool, Option<u64>) -> io::Result<()>,
+) -> io::Result<usize> {
     if !fs::metadata(root)?.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -82,46 +99,39 @@ pub fn scan(root: &Path) -> io::Result<Index> {
     };
     let mut pending = Vec::new();
     let mut children = fs::read_dir(root)?;
-    let mut index = Index::default();
+    let mut skipped = 0;
     loop {
         for child in children {
             let Ok(child) = child else {
-                index.skipped += 1;
+                skipped += 1;
                 continue;
             };
             let Ok(meta) = fs::symlink_metadata(child.path()) else {
-                index.skipped += 1;
+                skipped += 1;
                 continue;
             };
             if skip_reparse(&meta) {
-                index.skipped += 1;
+                skipped += 1;
                 continue;
             }
             let path = child.path();
             if meta.is_dir() {
                 pending.push(path.clone());
-                index.entries.push(Entry::new(path, true, None));
+                visit(path, true, None)?;
             } else if meta.is_file() {
-                index
-                    .entries
-                    .push(Entry::new(path, false, Some(meta.len())));
+                visit(path, false, Some(meta.len()))?;
             }
         }
         loop {
             let Some(path) = pending.pop() else {
-                index.entries.sort_unstable_by(|a, b| {
-                    a.name_key
-                        .cmp(&b.name_key)
-                        .then_with(|| a.path_key.cmp(&b.path_key))
-                });
-                return Ok(index);
+                return Ok(skipped);
             };
             match fs::read_dir(path) {
                 Ok(next) => {
                     children = next;
                     break;
                 }
-                Err(_) => index.skipped += 1,
+                Err(_) => skipped += 1,
             }
         }
     }

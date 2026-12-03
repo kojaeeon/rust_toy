@@ -1,14 +1,14 @@
-use std::fs::File;
-#[cfg(windows)]
-use std::fs::{self, OpenOptions};
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{ntfs, Entry, Query};
+use crate::{ntfs, walk, Entry, Query};
 
 const MAGIC: &[u8; 8] = b"TOYNTFS1";
+const FOLDER_MAGIC: &[u8; 8] = b"TOYFOLD1";
+const FOLDER_INDEX: &str = "toy-everything-folders.idx";
 const END: u8 = 0xff;
 const MAX_PATH_BYTES: usize = 128 * 1024;
 
@@ -35,13 +35,11 @@ fn index_file(directory: &Path, drive: char) -> PathBuf {
     directory.join(format!("toy-everything-{drive}.idx"))
 }
 
-#[cfg(any(test, windows))]
-fn write_header(out: &mut impl Write, serial: u32) -> io::Result<()> {
-    out.write_all(MAGIC)?;
+fn write_header(out: &mut impl Write, magic: &[u8; 8], serial: u32) -> io::Result<()> {
+    out.write_all(magic)?;
     out.write_all(&serial.to_le_bytes())
 }
 
-#[cfg(any(test, windows))]
 fn write_record(out: &mut impl Write, path: &Path, is_dir: bool) -> io::Result<()> {
     let text = path
         .to_str()
@@ -54,13 +52,11 @@ fn write_record(out: &mut impl Write, path: &Path, is_dir: bool) -> io::Result<(
     out.write_all(text.as_bytes())
 }
 
-fn read_header(input: &mut impl Read) -> io::Result<u32> {
+fn read_header(input: &mut impl Read, magic: &[u8; 8]) -> io::Result<u32> {
     let mut header = [0u8; 12];
     input.read_exact(&mut header)?;
-    if &header[..8] != MAGIC {
-        return Err(invalid(
-            "Unrecognized index format; rebuild with --index-ntfs",
-        ));
+    if &header[..8] != magic {
+        return Err(invalid("Unrecognized index format; rebuild that index"));
     }
     Ok(u32::from_le_bytes(header[8..].try_into().unwrap()))
 }
@@ -69,6 +65,7 @@ fn find_matches(
     input: &mut impl Read,
     query: &WhereQuery,
     stdout: &mut impl Write,
+    mut seen: Option<&mut HashSet<String>>,
 ) -> io::Result<usize> {
     let mut matches = 0;
     let mut bytes = Vec::new();
@@ -93,46 +90,108 @@ fn find_matches(
         if path.chars().any(char::is_control) {
             return Err(invalid("Invalid index path"));
         }
-        if query.matches(path, tag[0] == 1) {
+        if query.matches(path, tag[0] == 1)
+            && seen
+                .as_mut()
+                .is_none_or(|paths| paths.insert(path.to_owned()))
+        {
             writeln!(stdout, "{path}")?;
             matches += 1;
         }
     }
 }
 
-#[cfg(windows)]
-fn rebuild(directory: &Path, drive: char) -> io::Result<usize> {
-    let serial = ntfs::serial(drive)?;
+fn write_index<T>(
+    target: &Path,
+    magic: &[u8; 8],
+    serial: u32,
+    fill: impl FnOnce(&mut BufWriter<File>, &Path) -> io::Result<T>,
+) -> io::Result<T> {
+    let directory = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| invalid("Invalid index directory"))?;
     fs::create_dir_all(directory)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let tmp = directory.join(format!(
-        ".toy-everything-{drive}-{}-{stamp}.tmp",
+        ".toy-everything-{}-{stamp}.tmp",
         std::process::id()
     ));
     let file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let result = (|| {
         let mut buffer = BufWriter::new(file);
-        write_header(&mut buffer, serial)?;
-        let count = ntfs::enumerate(drive, |path, is_dir| {
-            write_record(&mut buffer, &path, is_dir)
-        })?;
-        if ntfs::serial(drive)? != serial {
-            return Err(invalid("The drive changed while indexing"));
-        }
+        write_header(&mut buffer, magic, serial)?;
+        let data = fill(&mut buffer, &tmp)?;
         buffer.write_all(&[END])?;
         buffer.flush()?;
         buffer.get_ref().sync_all()?;
         drop(buffer);
-        fs::rename(&tmp, index_file(directory, drive))?;
-        Ok(count)
+        fs::rename(&tmp, target)?;
+        Ok(data)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+#[cfg(windows)]
+fn rebuild(directory: &Path, drive: char) -> io::Result<usize> {
+    let serial = ntfs::serial(drive)?;
+    write_index(&index_file(directory, drive), MAGIC, serial, |buffer, _| {
+        let count = ntfs::enumerate(drive, |path, is_dir| write_record(buffer, &path, is_dir))?;
+        if ntfs::serial(drive)? != serial {
+            return Err(invalid("The drive changed while indexing"));
+        }
+        Ok(count)
+    })
+}
+
+fn index_folders(directory: &Path, roots: &[String]) -> io::Result<usize> {
+    if roots.is_empty() || roots.iter().any(|r| r.trim().is_empty()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Specify at least one folder or drive root",
+        ));
+    }
+    let target = directory.join(FOLDER_INDEX);
+    let (count, skipped) = write_index(&target, FOLDER_MAGIC, 0, |buffer, temporary| {
+        let mut count = 0;
+        let mut skipped = 0;
+        for root in roots {
+            #[cfg(windows)]
+            let expanded = if root.len() == 2
+                && root.ends_with(':')
+                && root.as_bytes()[0].is_ascii_alphabetic()
+            {
+                format!("{root}\\")
+            } else {
+                root.clone()
+            };
+            #[cfg(windows)]
+            let root = &expanded;
+            eprintln!("Indexing {root} ...");
+            let walk_skipped = walk(Path::new(root), |path, is_dir, _| {
+                if path == target || path == temporary {
+                    return Ok(());
+                }
+                match write_record(buffer, &path, is_dir) {
+                    Ok(()) => count += 1,
+                    Err(error) if error.kind() == io::ErrorKind::InvalidData => skipped += 1,
+                    Err(error) => return Err(error),
+                };
+                Ok(())
+            })
+            .map_err(|error| io::Error::new(error.kind(), format!("{root}: {error}")))?;
+            skipped += walk_skipped;
+        }
+        Ok((count, skipped))
+    })?;
+    eprintln!("{count} entries, {skipped} skipped -> {}", target.display());
+    Ok(count)
 }
 
 fn parse_drive(value: &str) -> io::Result<char> {
@@ -284,17 +343,28 @@ fn where_index(directory: &Path, args: &[String]) -> io::Result<i32> {
     let mut output = BufWriter::new(io::stdout().lock());
     let mut matches = 0;
     let mut read_drives = 0;
+    let folder = match File::open(directory.join(FOLDER_INDEX)) {
+        Ok(file) => Some(BufReader::new(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut seen = folder.as_ref().map(|_| HashSet::new());
     for drive in 'A'..='Z' {
         let mut input = match File::open(index_file(directory, drive)) {
             Ok(file) => BufReader::new(file),
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        let serial = read_header(&mut input)?;
+        let serial = read_header(&mut input, MAGIC)?;
         if !volume_matches(drive, serial) {
             continue;
         }
-        matches += find_matches(&mut input, &query, &mut output)?;
+        matches += find_matches(&mut input, &query, &mut output, seen.as_mut())?;
+        read_drives += 1;
+    }
+    if let Some(mut input) = folder {
+        read_header(&mut input, FOLDER_MAGIC)?;
+        matches += find_matches(&mut input, &query, &mut output, seen.as_mut())?;
         read_drives += 1;
     }
     output.flush()?;
@@ -302,7 +372,7 @@ fn where_index(directory: &Path, args: &[String]) -> io::Result<i32> {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!(
-                "No usable index in {}; run --index-ntfs first",
+                "No usable index in {}; run --index-folder or --index-ntfs first",
                 directory.display()
             ),
         ));
@@ -314,9 +384,16 @@ fn where_index(directory: &Path, args: &[String]) -> io::Result<i32> {
 pub fn run_command() -> Option<i32> {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     if !args.iter().any(|arg| {
-        ["--index-ntfs", "where", "--where", "--help", "-h"]
-            .iter()
-            .any(|key| arg == *key)
+        [
+            "--index-ntfs",
+            "--index-folder",
+            "where",
+            "--where",
+            "--help",
+            "-h",
+        ]
+        .iter()
+        .any(|key| arg == *key)
     }) {
         return None;
     }
@@ -334,7 +411,7 @@ pub fn run_command() -> Option<i32> {
             .split_first()
             .ok_or_else(|| invalid("Missing command"))?;
         if matches!(mode.as_str(), "--help" | "-h") {
-            println!("toy-everything [--portable] --index-ntfs [C: D: ...]\ntoy-everything [--portable] where <name or pattern>");
+            println!("toy-everything [--portable] --index-ntfs [C: D: ...]\ntoy-everything [--portable] --index-folder <path> [more paths...]\ntoy-everything [--portable] where <name or pattern>");
             return Ok(0);
         }
         let exe = std::env::current_exe()?;
@@ -353,6 +430,7 @@ pub fn run_command() -> Option<i32> {
                 drives.dedup();
                 index_ntfs(&directory, &drives)
             }
+            "--index-folder" => index_folders(&directory, rest).map(|_| 0),
             "where" | "--where" => where_index(&directory, rest),
             _ => Err(invalid("Run --help for command syntax")),
         }
@@ -385,9 +463,52 @@ mod tests {
     }
 
     #[test]
+    fn folder_snapshot_recurses_deduplicates_and_survives_failed_rebuild() {
+        let root = std::env::temp_dir().join(format!("toy-folder-test-{}", std::process::id()));
+        let cache = root.join("portable");
+        let nested = root.join("src").join("한글");
+        fs::create_dir_all(&nested).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        fs::write(nested.join("query.SQL"), b"not read by indexer").unwrap();
+        let roots = [
+            root.join("src").to_string_lossy().into_owned(),
+            nested.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(index_folders(&cache, &roots).unwrap(), 3);
+        let index = cache.join(FOLDER_INDEX);
+        let saved = fs::read(&index).unwrap();
+        let mut input = saved.as_slice();
+        assert_eq!(read_header(&mut input, FOLDER_MAGIC).unwrap(), 0);
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let query = WhereQuery::parse(&["*.sql".into()]).unwrap();
+        assert_eq!(
+            find_matches(&mut input, &query, &mut out, Some(&mut seen)).unwrap(),
+            1
+        );
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .trim()
+            .ends_with("query.SQL"));
+        assert!(index_folders(&cache, &["".into()]).is_err());
+        assert!(index_folders(
+            &cache,
+            &[root.join("missing").to_string_lossy().into_owned()]
+        )
+        .is_err());
+        assert_eq!(fs::read(index).unwrap(), saved);
+    }
+
+    #[test]
     fn cached_where_supports_case_insensitive_wildcards_and_paths() {
         let mut bytes = Vec::new();
-        write_header(&mut bytes, 42).unwrap();
+        write_header(&mut bytes, MAGIC, 42).unwrap();
         write_record(&mut bytes, Path::new(r"C:\자료\정의서.SQL"), false).unwrap();
         write_record(&mut bytes, Path::new(r"C:\자료\프로젝트"), true).unwrap();
         bytes.push(END);
@@ -399,12 +520,13 @@ mod tests {
             ("*.exe", ""),
         ] {
             let mut input = bytes.as_slice();
-            assert_eq!(read_header(&mut input).unwrap(), 42);
+            assert_eq!(read_header(&mut input, MAGIC).unwrap(), 42);
             let mut out = Vec::new();
             let found = find_matches(
                 &mut input,
                 &WhereQuery::parse(&[selector.into()]).unwrap(),
                 &mut out,
+                None,
             )
             .unwrap();
             assert_eq!(found, usize::from(!expected.is_empty()));
@@ -414,7 +536,8 @@ mod tests {
         assert!(find_matches(
             &mut truncated,
             &WhereQuery::parse(&["*.sql".into()]).unwrap(),
-            &mut Vec::new()
+            &mut Vec::new(),
+            None,
         )
         .is_err());
     }
