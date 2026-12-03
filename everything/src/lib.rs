@@ -246,3 +246,6 @@ mod tests {
         assert_eq!(index.skipped, 1);
     }
 }
+
+pub mod cli;
+mod ntfs;

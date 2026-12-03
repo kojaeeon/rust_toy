@@ -1,5 +1,3 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-
 use eframe::egui;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -264,6 +262,9 @@ fn open_path(path: &Path) -> io::Result<()> {
 }
 
 fn main() -> eframe::Result {
+    if let Some(status) = toy_everything::cli::run_command() {
+        std::process::exit(status);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1000.0, 620.0]),
         ..Default::default()
