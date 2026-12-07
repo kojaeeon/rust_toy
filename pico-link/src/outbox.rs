@@ -4,11 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_SIZE: u64 = 1024 * 1024;
+const MAX_SIZE: u64 = 99_000_000;
 const MAX_FILES: usize = 64;
 const MAX_LINE: usize = 256;
 const IDLE: Duration = Duration::from_secs(5);
-const WHOLE: Duration = Duration::from_secs(180);
+const WHOLE: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Item {
@@ -27,11 +27,13 @@ fn name_valid(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 180
         || name.starts_with([' ', '.'])
-        || name.ends_with([' ', '.']) || name.chars().any(|c| {
-        c.is_control()
+        || name.ends_with([' ', '.'])
+        || name.chars().any(|c| {
+            c.is_control()
             || "<>:\"/\\|?*\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
                 .contains(c)
-    }) {
+        })
+    {
         return false;
     }
     let stem = name
@@ -69,7 +71,7 @@ fn parse_item(line: &str) -> io::Result<Item> {
     }
     let size: u64 = size.parse().map_err(|_| invalid("invalid file size"))?;
     if size > MAX_SIZE {
-        return Err(invalid("file exceeds 1 MiB trial limit"));
+        return Err(invalid("file exceeds 99 MB limit"));
     }
     Ok(Item {
         id: id.into(),
@@ -274,6 +276,53 @@ mod tests {
         assert_eq!(files(&mut m).unwrap(), vec![item()]);
         assert_eq!(m.written, b"PL3 FILES\n");
         assert!(files(&mut mock(&[b'X'; 300])).is_err());
+    }
+
+    #[test]
+    fn max_99_mb_is_accepted_and_streamed_and_one_extra_byte_rejected() {
+        let data = [b'x'; 100_000];
+        let mut crc = crc32fast::Hasher::new();
+        for _ in 0..990 {
+            crc.update(&data);
+        }
+        let crc = crc.finalize();
+        let line = |size| format!("ITEM {ID} {size} {crc:08x} 2026-12-07T00:00:00+00:00 max.bin");
+        let entry = parse_item(&line(99_000_000)).unwrap();
+        assert!(parse_item(&line(99_000_001)).is_err());
+
+        struct Stream {
+            reader: Box<dyn Read>,
+            sent: Vec<u8>,
+        }
+        impl Read for Stream {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.reader.read(out)
+            }
+        }
+        impl Write for Stream {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.sent.write(buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let header = io::Cursor::new(format!("BEGIN 99000000 {crc:08x}\n").into_bytes());
+        let payload = io::repeat(b'x').take(99_000_000);
+        let reader = header.chain(payload).chain(b"END\n".as_slice());
+        let mut port = Stream {
+            reader: Box::new(reader),
+            sent: vec![],
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let mut progress = 0;
+        let path = receive(&mut port, &entry, tmp.path(), |count| progress = count).unwrap();
+        assert_eq!(path.metadata().unwrap().len(), 99_000_000);
+        assert_eq!(progress, 99_000_000);
+        assert_eq!(
+            port.sent,
+            format!("PL3 GET {ID} 99000000 {crc:08x}\n").as_bytes()
+        );
     }
 
     #[test]
