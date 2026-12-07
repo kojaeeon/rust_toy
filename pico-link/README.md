@@ -2,6 +2,11 @@
 
 Windows에서 Pico의 USB 시리얼(COM) 연결을 확인하는 Rust 명령줄 도구입니다. 관리자 권한 요청, 드라이버 설치, 보안 설정 변경, 자동 전송 반복, 네트워크 연결은 하지 않습니다.
 
+## Windows x64 포터블
+
+- [ZIP 다운로드](portable/pico-link-0.1.0-windows-x64.zip?raw=1)
+- [SHA-256](portable/pico-link-0.1.0-windows-x64.zip.sha256)
+
 ## 사용법
 
 USB 장치 테스트가 허용된 PC에서 일반 권한으로 실행하세요. 터미널에서:
