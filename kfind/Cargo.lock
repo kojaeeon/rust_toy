@@ -1127,6 +1127,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kfind"
+version = "0.2.1"
+dependencies = [
+ "eframe",
+ "toml_edit",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2324,13 +2332,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
-]
-
-[[package]]
-name = "kfind"
-version = "0.2.0"
-dependencies = [
- "eframe",
 ]
 
 [[package]]

@@ -73,6 +73,14 @@ pub fn scan(root: &Path) -> io::Result<Index> {
 
 pub(crate) fn walk(
     root: &Path,
+    visit: impl FnMut(PathBuf, bool, Option<u64>) -> io::Result<()>,
+) -> io::Result<usize> {
+    walk_filtered(root, |_| false, visit)
+}
+
+pub(crate) fn walk_filtered(
+    root: &Path,
+    mut exclude: impl FnMut(&Path) -> bool,
     mut visit: impl FnMut(PathBuf, bool, Option<u64>) -> io::Result<()>,
 ) -> io::Result<usize> {
     if !fs::metadata(root)?.is_dir() {
@@ -97,6 +105,9 @@ pub(crate) fn walk(
             root
         }
     };
+    if exclude(&root) {
+        return Ok(0);
+    }
     let mut pending = Vec::new();
     let mut children = fs::read_dir(root)?;
     let mut skipped = 0;
@@ -106,7 +117,11 @@ pub(crate) fn walk(
                 skipped += 1;
                 continue;
             };
-            let Ok(meta) = fs::symlink_metadata(child.path()) else {
+            let path = child.path();
+            if exclude(&path) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 skipped += 1;
                 continue;
             };
@@ -114,7 +129,6 @@ pub(crate) fn walk(
                 skipped += 1;
                 continue;
             }
-            let path = child.path();
             if meta.is_dir() {
                 pending.push(path.clone());
                 visit(path, true, None)?;
@@ -291,4 +305,5 @@ fn highlight_ranges(name: &str, terms: &[String]) -> Vec<std::ops::Range<usize>>
 }
 
 pub mod cli;
+mod exclusions;
 mod ntfs;

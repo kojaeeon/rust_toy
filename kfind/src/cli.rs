@@ -4,7 +4,9 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{ntfs, walk, Entry, Index, Query};
+#[cfg(windows)]
+use crate::exclusions::Prefixes;
+use crate::{exclusions::Exclusions, ntfs, walk_filtered, Entry, Index, Query};
 
 const MAGIC: &[u8; 8] = b"TOYNTFS1";
 const FOLDER_MAGIC: &[u8; 8] = b"TOYFOLD1";
@@ -190,10 +192,17 @@ fn write_index<T>(
 }
 
 #[cfg(windows)]
-fn rebuild(directory: &Path, drive: char) -> io::Result<usize> {
+fn rebuild(directory: &Path, drive: char, exclude: &Prefixes) -> io::Result<usize> {
     let serial = ntfs::serial(drive)?;
     write_index(&index_file(directory, drive), MAGIC, serial, |buffer, _| {
-        let count = ntfs::enumerate(drive, |path, is_dir| write_record(buffer, &path, is_dir))?;
+        let mut count = 0;
+        ntfs::enumerate(drive, |path, is_dir| {
+            if !exclude.matches(&path) {
+                write_record(buffer, &path, is_dir)?;
+                count += 1;
+            }
+            Ok(())
+        })?;
         if ntfs::serial(drive)? != serial {
             return Err(invalid("The drive changed while indexing"));
         }
@@ -202,6 +211,7 @@ fn rebuild(directory: &Path, drive: char) -> io::Result<usize> {
 }
 
 fn index_folders(directory: &Path, roots: &[String]) -> io::Result<usize> {
+    let rules = Exclusions::load(directory)?;
     if roots.is_empty() || roots.iter().any(|r| r.trim().is_empty()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -226,17 +236,21 @@ fn index_folders(directory: &Path, roots: &[String]) -> io::Result<usize> {
             #[cfg(windows)]
             let root = &expanded;
             eprintln!("Indexing {root} ...");
-            let walk_skipped = walk(Path::new(root), |path, is_dir, _| {
-                if path == target || path == temporary || path == old_target {
-                    return Ok(());
-                }
-                match write_record(buffer, &path, is_dir) {
-                    Ok(()) => count += 1,
-                    Err(error) if error.kind() == io::ErrorKind::InvalidData => skipped += 1,
-                    Err(error) => return Err(error),
-                };
-                Ok(())
-            })
+            let walk_skipped = walk_filtered(
+                Path::new(root),
+                |path| rules.index.matches(path),
+                |path, is_dir, _| {
+                    if path == target || path == temporary || path == old_target {
+                        return Ok(());
+                    }
+                    match write_record(buffer, &path, is_dir) {
+                        Ok(()) => count += 1,
+                        Err(error) if error.kind() == io::ErrorKind::InvalidData => skipped += 1,
+                        Err(error) => return Err(error),
+                    };
+                    Ok(())
+                },
+            )
             .map_err(|error| io::Error::new(error.kind(), format!("{root}: {error}")))?;
             skipped += walk_skipped;
         }
@@ -263,6 +277,7 @@ fn parse_drive(value: &str) -> io::Result<char> {
 
 #[cfg(windows)]
 fn index_ntfs(directory: &Path, selected: &[char]) -> io::Result<i32> {
+    let rules = Exclusions::load(directory)?;
     let drives = if selected.is_empty() {
         ntfs::drives()?
     } else {
@@ -276,7 +291,7 @@ fn index_ntfs(directory: &Path, selected: &[char]) -> io::Result<i32> {
     }
     let mut failed = false;
     for drive in drives {
-        match rebuild(directory, drive) {
+        match rebuild(directory, drive, &rules.index) {
             Ok(n) => eprintln!(
                 "{drive}: {n} entries -> {}",
                 index_file(directory, drive).display()
@@ -445,6 +460,7 @@ fn visit_indexes(
     paths: &IndexPaths,
     mut visit: impl FnMut(&str, bool) -> io::Result<()>,
 ) -> io::Result<()> {
+    let rules = Exclusions::load(&paths.current)?;
     let mut read = 0;
     for (suffix, drive) in ('A'..='Z')
         .map(|d| (d.to_string(), Some(d)))
@@ -461,7 +477,12 @@ fn visit_indexes(
             if drive.is_some_and(|d| !volume_matches(d, serial)) {
                 return Ok(());
             }
-            read_records(&mut input, &mut visit)?;
+            read_records(&mut input, |entry, is_dir| {
+                if !rules.hidden(entry) {
+                    visit(entry, is_dir)?;
+                }
+                Ok(())
+            })?;
             read += 1;
             Ok(())
         })();
@@ -512,7 +533,14 @@ fn load_index(paths: &IndexPaths) -> io::Result<Index> {
 
 fn where_index(paths: &IndexPaths, args: &[String]) -> io::Result<i32> {
     let query = WhereQuery::parse(args)?;
-    let mut output = BufWriter::new(io::stdout().lock());
+    write_where_results(paths, &query, &mut BufWriter::new(io::stdout().lock()))
+}
+
+fn write_where_results(
+    paths: &IndexPaths,
+    query: &WhereQuery,
+    output: &mut impl Write,
+) -> io::Result<i32> {
     let mut seen = HashSet::new();
     visit_indexes(paths, |path, directory| {
         if query.matches(path, directory) {
@@ -561,7 +589,7 @@ pub fn run_command() -> Option<i32> {
             .split_first()
             .ok_or_else(|| invalid("Missing command"))?;
         if matches!(mode.as_str(), "--help" | "-h") {
-            println!("kfind [--portable]   (open the search window)\nkfind [--portable] --index-ntfs [C: D: ...]\nkfind [--portable] --index-folder <path> [more paths...]\nkfind [--portable] where <name or pattern>");
+            println!("kfind [--portable]   (open the search window)\nkfind [--portable] --index-ntfs [C: D: ...]\nkfind [--portable] --index-folder <path> [more paths...]\nkfind [--portable] where <name or pattern>\nExclusions: kfind.toml in the index directory (index_exclude, display_exclude)");
             return Ok(0);
         }
         let paths = executable_index_paths(portable)?;
@@ -645,6 +673,76 @@ mod tests {
         )
         .is_err());
         assert_eq!(fs::read(index).unwrap(), saved);
+    }
+
+    #[test]
+    fn exclusions_skip_subtrees_on_disk_and_hide_existing_records_until_removed() {
+        let base = std::env::temp_dir().join(format!(
+            "kfind-exclude-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+        let root = base.join("root");
+        for folder in ["cache", "cache2", "archive"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+            fs::write(root.join(folder).join(format!("{folder}.sql")), "").unwrap();
+        }
+        let cache = base.join("index");
+        let paths = IndexPaths {
+            current: cache.clone(),
+            legacy: cache.clone(),
+        };
+        let roots = [root.to_str().unwrap().to_owned()];
+        assert_eq!(index_folders(&cache, &roots).unwrap(), 6);
+        let root = fs::canonicalize(root).unwrap();
+        let config = cache.join("kfind.toml");
+        fs::write(
+            &config,
+            format!(
+                "index_exclude = ['{}']\ndisplay_exclude = ['{}']\n",
+                root.join("cache").display(),
+                root.join("archive").display()
+            ),
+        )
+        .unwrap();
+        let names = |index: Index| {
+            index
+                .entries
+                .into_iter()
+                .map(|e| e.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(load_index(&paths).unwrap()), ["cache2", "cache2.sql"]);
+        let mut found = Vec::new();
+        assert_eq!(
+            write_where_results(&paths, &WhereQuery::desktop("*.sql"), &mut found).unwrap(),
+            0
+        );
+        let only_path = String::from_utf8(found).unwrap();
+        assert_eq!(only_path.lines().count(), 1);
+        assert!(only_path.trim_end().ends_with("cache2.sql"));
+        assert_eq!(index_folders(&cache, &roots).unwrap(), 4);
+
+        fs::remove_file(&config).unwrap();
+        assert_eq!(
+            names(load_index(&paths).unwrap()),
+            ["archive", "archive.sql", "cache2", "cache2.sql"]
+        );
+        let snapshot = fs::read(cache.join(FOLDER_INDEX)).unwrap();
+        fs::write(&config, "index_exluded = []").unwrap();
+        assert!(index_folders(&cache, &roots).is_err());
+        assert!(load_index(&paths).is_err());
+        assert_eq!(fs::read(cache.join(FOLDER_INDEX)).unwrap(), snapshot);
     }
 
     #[test]
