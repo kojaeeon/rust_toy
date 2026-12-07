@@ -1,8 +1,12 @@
 [package]
 name = "pico-link"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Windows USB serial connectivity tester for Pico"
+
+[dependencies]
+sha2 = "0.10"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 serialport = { version = "4.10", default-features = false }

@@ -4,8 +4,8 @@ Windows에서 Pico의 USB 시리얼(COM) 연결을 확인하는 Rust 명령줄 �
 
 ## Windows x64 포터블
 
-- [ZIP 다운로드](portable/pico-link-0.1.0-windows-x64.zip?raw=1)
-- [SHA-256](portable/pico-link-0.1.0-windows-x64.zip.sha256)
+- [ZIP 다운로드](portable/pico-link-0.2.0-windows-x64.zip?raw=1)
+- [SHA-256](portable/pico-link-0.2.0-windows-x64.zip.sha256)
 
 ## 사용법
 
@@ -40,3 +40,16 @@ cargo build --locked --release
 ~~~
 
 빌드 결과는 `target/release/pico-link.exe`입니다. 자동 테스트는 가짜 포트로 정상 응답, 잘못된 응답, 타임아웃, 읽기·쓰기 오류를 확인합니다. 실제 Pico 왕복은 응답 펌웨어를 연결한 Windows에서 별도로 검증해야 합니다.
+
+## 승인 파일 1개 수신 (0.2.0 시제품)
+
+- **수신만 지원**합니다. Pico의 `CIRCUITPY` 루트에 직접 놓은 `pico-approved.bin` 하나, 1~1024바이트만 읽습니다. 다른 경로의 파일, Wi-Fi 중계, 명령 실행, 자동 저장은 지원하지 않습니다.
+- Raspberry Pi에서 [Pico 펌웨어 안내](https://github.com/kojaeeon/kja_pi/blob/main/docs/pico-firmware.md)의 업데이트 절차로 새 `usb_ping.py`를 설치하세요. 테스트용 파일의 원본 SHA-256 값은 Pico에서 받은 값이 아니라 Pi의 원본에서 따로 확인하세요.
+- Windows에서 출력할 폴더로 이동해 예를 들어 다음과 같이 실행합니다. COM 번호와 해시는 실제 값으로 바꾸세요.
+
+~~~powershell
+.\pico-link.exe list
+.\pico-link.exe receive --port COM4 --sha256 <원본의64자리SHA256>
+~~~
+
+파일 이름·크기·예상 해시·저장 위치가 표시됩니다. 맞으면 대화형 터미널에서 `YES`를 입력하세요. 일치할 때만 `pico-approved.bin`을 새로 만들고, 끊김·타임아웃·해시 불일치면 파일을 저장하지 않습니다. 같은 이름이 있으면 덮어쓰지 않습니다. 파일을 열거나 실행하지 않습니다.

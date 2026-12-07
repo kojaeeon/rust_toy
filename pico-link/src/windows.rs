@@ -1,4 +1,5 @@
-use crate::{protocol, Command};
+use crate::{protocol, transfer, Command};
+use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
 
 const BAUD: u32 = 115_200;
@@ -43,16 +44,7 @@ pub(crate) fn run(command: Command) -> u8 {
             }
         },
         Command::Ping(port) => {
-            let mut connection = match serialport::new(&port, BAUD)
-                .data_bits(serialport::DataBits::Eight)
-                .parity(serialport::Parity::None)
-                .stop_bits(serialport::StopBits::One)
-                .flow_control(serialport::FlowControl::None)
-                // CircuitPython CDC uses DTR to report that a host is connected.
-                .dtr_on_open(true)
-                .timeout(Duration::from_millis(100))
-                .open()
-            {
+            let mut connection = match open_port(&port) {
                 Ok(connection) => connection,
                 Err(e) => {
                     eprintln!("OPEN_FAILED {port}: {e}");
@@ -75,6 +67,70 @@ pub(crate) fn run(command: Command) -> u8 {
                 }
             }
         }
+        Command::Receive { port, sha } => receive(port, sha),
         Command::Help => unreachable!(),
+    }
+}
+
+fn open_port(port: &str) -> serialport::Result<Box<dyn serialport::SerialPort>> {
+    serialport::new(port, BAUD)
+        .data_bits(serialport::DataBits::Eight)
+        .parity(serialport::Parity::None)
+        .stop_bits(serialport::StopBits::One)
+        .flow_control(serialport::FlowControl::None)
+        .dtr_on_open(true)
+        .timeout(Duration::from_millis(100))
+        .open()
+}
+
+fn receive(port: String, sha: String) -> u8 {
+    let mut connection = match open_port(&port) {
+        Ok(connection) => connection,
+        Err(e) => {
+            eprintln!("OPEN_FAILED {port}: {e}");
+            return 3;
+        }
+    };
+    let result = (|| -> io::Result<()> {
+        if !io::stdin().is_terminal() {
+            return Err(io::Error::other(
+                "receive requires confirmation in an interactive terminal",
+            ));
+        }
+        connection.clear(serialport::ClearBuffer::Input)?;
+        let info = transfer::transaction(&mut *connection, "FILE_META\n")?;
+        let size = transfer::file_size(&info)?;
+        let out = std::env::current_dir()?;
+        let path = out.join(transfer::NAME);
+        if path.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "output file already exists",
+            ));
+        }
+        println!(
+            "Port: {port}\nFile: {}\nBytes: {size}\nExpected SHA-256: {sha}\nDestination: {}",
+            transfer::NAME,
+            path.display()
+        );
+        print!("Receive this approved file? Type YES: ");
+        io::stdout().flush()?;
+        let mut input = String::new();
+        io::stdin().read_line(&mut input)?;
+        if input.trim() != "YES" {
+            return Err(io::Error::other("cancelled; nothing saved"));
+        }
+        let saved = transfer::receive_with(size, &sha, &out, |command| {
+            transfer::transaction(&mut *connection, command)
+        })?;
+        println!("SAVED {}", saved.display());
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("RECEIVE_FAILED: {e}");
+            4
+        }
     }
 }

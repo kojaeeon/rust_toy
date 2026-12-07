@@ -2,16 +2,19 @@ use std::{env, process::ExitCode};
 
 #[cfg(any(windows, test))]
 mod protocol;
+#[cfg(any(windows, test))]
+mod transfer;
 #[cfg(windows)]
 mod windows;
 
-const HELP: &str = "pico-link (Windows USB serial diagnostic)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link --help";
+const HELP: &str = "pico-link (Windows USB serial diagnostic)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link receive --port COM4 --sha256 <64 hex digits>\n  pico-link --help";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help,
     List,
     Ping(String),
+    Receive { port: String, sha: String },
 }
 
 fn parse(args: &[String]) -> Result<Command, &'static str> {
@@ -20,21 +23,38 @@ fn parse(args: &[String]) -> Result<Command, &'static str> {
         [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
         [mode] if mode == "list" => Ok(Command::List),
         [mode, flag, port] if mode == "ping" && flag == "--port" => {
-            let name = port.to_ascii_uppercase();
-            let suffix = name
-                .strip_prefix("COM")
-                .ok_or("Expected a COM port such as COM3")?;
-            if !suffix.is_empty()
-                && !suffix.starts_with('0')
-                && suffix.bytes().all(|b| b.is_ascii_digit())
-                && suffix.parse::<u32>().is_ok()
-            {
-                Ok(Command::Ping(name))
-            } else {
-                Err("Expected a COM port such as COM3")
+            parse_port(port).map(Command::Ping)
+        }
+        [mode, flag, port, hash_flag, sha]
+            if mode == "receive" && flag == "--port" && hash_flag == "--sha256" =>
+        {
+            if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(
+                    "Use the expected SHA-256 from the approved original file (64 hex digits)",
+                );
             }
+            Ok(Command::Receive {
+                port: parse_port(port)?,
+                sha: sha.to_ascii_lowercase(),
+            })
         }
         _ => Err("Invalid arguments"),
+    }
+}
+
+fn parse_port(port: &str) -> Result<String, &'static str> {
+    let name = port.to_ascii_uppercase();
+    let suffix = name
+        .strip_prefix("COM")
+        .ok_or("Expected a COM port such as COM3")?;
+    if !suffix.is_empty()
+        && !suffix.starts_with('0')
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+        && suffix.parse::<u32>().is_ok()
+    {
+        Ok(name)
+    } else {
+        Err("Expected a COM port such as COM3")
     }
 }
 
