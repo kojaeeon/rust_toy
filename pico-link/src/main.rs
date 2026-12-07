@@ -1,20 +1,21 @@
 use std::{env, process::ExitCode};
 
 #[cfg(any(windows, test))]
-mod protocol;
+mod outbox;
 #[cfg(any(windows, test))]
-mod transfer;
+mod protocol;
 #[cfg(windows)]
 mod windows;
 
-const HELP: &str = "pico-link (Windows USB serial diagnostic)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link receive --port COM4 --sha256 <64 hex digits>\n  pico-link --help";
+const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link --help";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help,
     List,
     Ping(String),
-    Receive { port: String, sha: String },
+    Files(String),
+    Receive { port: String, id: String },
 }
 
 fn parse(args: &[String]) -> Result<Command, &'static str> {
@@ -25,21 +26,31 @@ fn parse(args: &[String]) -> Result<Command, &'static str> {
         [mode, flag, port] if mode == "ping" && flag == "--port" => {
             parse_port(port).map(Command::Ping)
         }
-        [mode, flag, port, hash_flag, sha]
-            if mode == "receive" && flag == "--port" && hash_flag == "--sha256" =>
+        [mode, flag, port] if mode == "files" && flag == "--port" => {
+            parse_port(port).map(Command::Files)
+        }
+        [mode, flag, port, id_flag, id]
+            if mode == "receive" && flag == "--port" && id_flag == "--id" =>
         {
-            if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(
-                    "Use the expected SHA-256 from the approved original file (64 hex digits)",
-                );
+            let id = id.to_ascii_uppercase();
+            if !valid_id(&id) {
+                return Err("Use the file ID shown by the files command");
             }
             Ok(Command::Receive {
                 port: parse_port(port)?,
-                sha: sha.to_ascii_lowercase(),
+                id,
             })
         }
         _ => Err("Invalid arguments"),
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 13
+        && id.starts_with('F')
+        && id.as_bytes()[1..]
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(b))
 }
 
 fn parse_port(port: &str) -> Result<String, &'static str> {
@@ -106,6 +117,32 @@ mod tests {
             parse(&args(&["ping", "--port", "com12"])),
             Ok(Command::Ping("COM12".into()))
         );
+    }
+
+    #[test]
+    fn accepts_explicit_file_id_and_rejects_paths_and_old_hash_argument() {
+        assert_eq!(
+            parse(&args(&["files", "--port", "com4"])),
+            Ok(Command::Files("COM4".into()))
+        );
+        assert_eq!(
+            parse(&args(&[
+                "receive",
+                "--port",
+                "COM4",
+                "--id",
+                "f0123456789ab"
+            ])),
+            Ok(Command::Receive {
+                port: "COM4".into(),
+                id: "F0123456789AB".into()
+            })
+        );
+        assert!(parse(&args(&["receive", "--port", "COM4", "--id", "../private"])).is_err());
+        assert!(parse(&args(&[
+            "receive", "--port", "COM4", "--sha256", "anything"
+        ]))
+        .is_err());
     }
 
     #[test]

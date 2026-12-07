@@ -1,0 +1,337 @@
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+const MAX_SIZE: u64 = 1024 * 1024;
+const MAX_FILES: usize = 64;
+const MAX_LINE: usize = 256;
+const IDLE: Duration = Duration::from_secs(5);
+const WHOLE: Duration = Duration::from_secs(180);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Item {
+    pub id: String,
+    pub size: u64,
+    pub crc: u32,
+    pub registered: String,
+    pub name: String,
+}
+
+fn invalid(msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, msg)
+}
+
+fn name_valid(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 180
+        || name.starts_with([' ', '.'])
+        || name.ends_with([' ', '.']) || name.chars().any(|c| {
+        c.is_control()
+            || "<>:\"/\\|?*\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\u{2066}\u{2067}\u{2068}\u{2069}"
+                .contains(c)
+    }) {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !["COM", "LPT"].into_iter().any(|p| {
+        stem.strip_prefix(p).is_some_and(|s| {
+            let mut chars = s.chars();
+            chars.next().is_some_and(|c| "0123456789¹²³".contains(c)) && chars.next().is_none()
+        })
+    })
+}
+
+fn parse_item(line: &str) -> io::Result<Item> {
+    let mut p = line.splitn(6, ' ');
+    let (Some("ITEM"), Some(id), Some(size), Some(crc), Some(registered), Some(name)) =
+        (p.next(), p.next(), p.next(), p.next(), p.next(), p.next())
+    else {
+        return Err(invalid("invalid file-list item"));
+    };
+    if !crate::valid_id(id)
+        || !name_valid(name)
+        || !size.bytes().all(|b| b.is_ascii_digit())
+        || crc.len() != 8
+        || !crc.bytes().all(|b| b.is_ascii_hexdigit())
+        || chrono::DateTime::parse_from_rfc3339(registered).is_err()
+    {
+        return Err(invalid("invalid file-list field"));
+    }
+    let size: u64 = size.parse().map_err(|_| invalid("invalid file size"))?;
+    if size > MAX_SIZE {
+        return Err(invalid("file exceeds 1 MiB trial limit"));
+    }
+    Ok(Item {
+        id: id.into(),
+        size,
+        crc: u32::from_str_radix(crc, 16).unwrap(),
+        registered: registered.into(),
+        name: name.into(),
+    })
+}
+
+struct Wire<'a, T: ?Sized> {
+    inner: BufReader<&'a mut T>,
+    until: Instant,
+    idle: Instant,
+}
+
+impl<'a, T: Read + Write + ?Sized> Wire<'a, T> {
+    fn send(port: &'a mut T, request: &str) -> io::Result<Self> {
+        port.write_all(request.as_bytes())?;
+        let now = Instant::now();
+        Ok(Self {
+            inner: BufReader::with_capacity(4096, port),
+            until: now + WHOLE,
+            idle: now + IDLE,
+        })
+    }
+
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let now = Instant::now();
+            if now >= self.until || now >= self.idle {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Pico response timed out",
+                ));
+            }
+            match self.inner.fill_buf() {
+                Ok([]) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "connection closed",
+                    ))
+                }
+                Ok(data) => {
+                    let count = data.len().min(out.len());
+                    out[..count].copy_from_slice(&data[..count]);
+                    self.inner.consume(count);
+                    self.idle = Instant::now() + IDLE;
+                    return Ok(count);
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn line(&mut self) -> io::Result<String> {
+        let mut out = Vec::with_capacity(64);
+        let mut b = [0];
+        while out.len() < MAX_LINE {
+            self.read(&mut b)?;
+            if b[0] == b'\n' {
+                let line = String::from_utf8(out).map_err(|_| invalid("invalid UTF-8 response"))?;
+                if let Some(code) = line.strip_prefix("ERR ") {
+                    let reason = match code {
+                        "WIFI_OFFLINE" => "Pico Wi-Fi is offline",
+                        "SENDER_OFFLINE" => "Pi outbox is unreachable",
+                        "AUTH" => "Pi rejected the Pico outbox token",
+                        "ITEM_CHANGED" => "item changed or was removed; refresh the list",
+                        "REQUEST" => "outbox protocol rejected the request",
+                        _ => "unknown outbox error",
+                    };
+                    return Err(io::Error::other(reason));
+                }
+                return Ok(line);
+            }
+            out.push(b[0]);
+        }
+        Err(invalid("Pico response line exceeds limit"))
+    }
+}
+
+pub(crate) fn files(port: &mut (impl Read + Write + ?Sized)) -> io::Result<Vec<Item>> {
+    let mut wire = Wire::send(port, "PL3 FILES\n")?;
+    let mut items: Vec<Item> = Vec::new();
+    loop {
+        let line = wire.line()?;
+        if line == "END" {
+            return Ok(items);
+        }
+        if items.len() == MAX_FILES {
+            return Err(invalid("file list exceeds limit"));
+        }
+        let item = parse_item(&line)?;
+        if items.iter().any(|old| old.id == item.id) {
+            return Err(invalid("duplicate file ID"));
+        }
+        items.push(item);
+    }
+}
+
+pub(crate) fn receive(
+    port: &mut (impl Read + Write + ?Sized),
+    item: &Item,
+    dir: &Path,
+    mut progress: impl FnMut(u64),
+) -> io::Result<PathBuf> {
+    if !name_valid(&item.name) || !crate::valid_id(&item.id) || item.size > MAX_SIZE {
+        return Err(invalid("invalid file metadata"));
+    }
+    let path = dir.join(&item.name);
+    ensure_absent(&path)?;
+    let mut output = tempfile::Builder::new()
+        .prefix(".pico-")
+        .suffix(".part")
+        .tempfile_in(dir)?;
+    let mut wire = Wire::send(
+        port,
+        &format!("PL3 GET {} {} {:08x}\n", item.id, item.size, item.crc),
+    )?;
+    if wire.line()? != format!("BEGIN {} {:08x}", item.size, item.crc) {
+        return Err(invalid("file changed before transfer"));
+    }
+    let mut crc = crc32fast::Hasher::new();
+    let mut count = 0;
+    let mut buf = [0_u8; 4096];
+    while count < item.size {
+        let limit = (item.size - count).min(buf.len() as u64) as usize;
+        let n = wire.read(&mut buf[..limit])?;
+        output.write_all(&buf[..n])?;
+        crc.update(&buf[..n]);
+        count += n as u64;
+        progress(count);
+    }
+    if wire.line()? != "END" || crc.finalize() != item.crc {
+        return Err(invalid("CRC32 or transfer length mismatch"));
+    }
+    output.as_file().sync_all()?;
+    output.persist_noclobber(&path).map_err(|e| e.error)?;
+    Ok(path)
+}
+
+pub(crate) fn ensure_absent(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "output file already exists",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ID: &str = "F0123456789AB";
+    const CRC: u32 = 0x352441c2;
+    fn item() -> Item {
+        parse_item("ITEM F0123456789AB 3 352441c2 2026-12-07T00:00:00+00:00 테스트 결과.csv")
+            .unwrap()
+    }
+
+    #[derive(Default)]
+    struct Mock {
+        read: io::Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+    fn mock(b: &[u8]) -> Mock {
+        Mock {
+            read: io::Cursor::new(b.to_vec()),
+            ..Default::default()
+        }
+    }
+    impl Read for Mock {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            let n = b.len().min(7);
+            self.read.read(&mut b[..n])
+        }
+    }
+    impl Write for Mock {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.written.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn bounded_list_accepts_utf8_and_utc() {
+        let mut m = mock(
+            "ITEM F0123456789AB 3 352441c2 2026-12-07T00:00:00+00:00 테스트 결과.csv\nEND\n"
+                .as_bytes(),
+        );
+        assert_eq!(files(&mut m).unwrap(), vec![item()]);
+        assert_eq!(m.written, b"PL3 FILES\n");
+        assert!(files(&mut mock(&[b'X'; 300])).is_err());
+    }
+
+    #[test]
+    fn blocks_traversal_and_windows_special_names() {
+        for name in [
+            "../x",
+            "C:ads",
+            "x/y",
+            "COM1.txt",
+            "prn.txt",
+            "AUX .zip",
+            "LPT².txt",
+            "x.",
+            "a\u{202e}txt",
+        ] {
+            assert!(!name_valid(name), "{name}");
+        }
+        assert!(name_valid("자료 1.csv"));
+    }
+
+    #[test]
+    fn saves_binary_and_reports_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut m = mock(b"BEGIN 3 352441c2\nabcEND\n");
+        let mut progress = 0;
+        let path = receive(&mut m, &item(), temp.path(), |n| progress = n).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"abc");
+        assert_eq!(progress, 3);
+        assert_eq!(m.written, format!("PL3 GET {ID} 3 {CRC:08x}\n").as_bytes());
+        assert_eq!(temp.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn corrupt_interrupted_changed_and_extra_byte_leave_no_file() {
+        for fixture in [
+            b"BEGIN 3 352441c2\nxyzEND\n".as_slice(),
+            b"BEGIN 3 352441c2\nab",
+            b"BEGIN 4 352441c2\nabcEND\n",
+            b"BEGIN 3 352441c2\nabcxEND\n",
+            b"ERR ITEM_CHANGED\n",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            assert!(receive(&mut mock(fixture), &item(), temp.path(), |_| {}).is_err());
+            assert_eq!(temp.path().read_dir().unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn no_clobber_even_when_destination_appears_mid_transfer() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join(item().name);
+        let mut m = mock(b"BEGIN 3 352441c2\nabcEND\n");
+        assert!(receive(&mut m, &item(), temp.path(), |_| std::fs::write(
+            &target, b"old"
+        )
+        .unwrap())
+        .is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"old");
+        assert_eq!(temp.path().read_dir().unwrap().count(), 1);
+    }
+}

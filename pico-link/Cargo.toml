@@ -1,11 +1,12 @@
 [package]
 name = "pico-link"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Windows USB serial connectivity tester for Pico"
+description = "Windows USB serial client for the Pico outbox"
 
 [dependencies]
-sha2 = "0.10"
+crc32fast = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
