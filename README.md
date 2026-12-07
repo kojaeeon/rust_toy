@@ -7,6 +7,7 @@
 | [hotkey](hotkey/) | Windows 단축키 도구 |
 | [kfind](kfind/) | CLI로 색인하고 앱에서 파일명·경로를 빠르게 검색 |
 | [logwatch](logwatch/) | Java·SQL·XML 로그를 실시간으로 검색하고 확인하는 터미널 뷰어 |
+| [pico-link](pico-link/) | Windows에서 Pico USB 시리얼 포트와 PING/PONG 왕복 확인 |
 
 ## Rust 학습
 

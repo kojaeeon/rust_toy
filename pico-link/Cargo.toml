@@ -1,0 +1,11 @@
+[package]
+name = "pico-link"
+version = "0.1.0"
+edition = "2021"
+description = "Windows USB serial connectivity tester for Pico"
+
+[target.'cfg(windows)'.dependencies]
+serialport = { version = "4.10", default-features = false }
+
+[profile.release]
+strip = "symbols"
