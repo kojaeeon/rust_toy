@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_SIZE: u64 = 99_000_000;
+pub(crate) const MAX_SIZE: u64 = 99_000_000;
 const MAX_FILES: usize = 64;
 const MAX_LINE: usize = 256;
 const IDLE: Duration = Duration::from_secs(5);
@@ -23,7 +23,7 @@ fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
 }
 
-fn name_valid(name: &str) -> bool {
+pub(crate) fn name_valid(name: &str) -> bool {
     if name.is_empty()
         || name.len() > 180
         || name.starts_with([' ', '.'])
@@ -148,6 +148,15 @@ impl<'a, T: Read + Write + ?Sized> Wire<'a, T> {
                         "AUTH" => "Pi rejected the Pico outbox token",
                         "ITEM_CHANGED" => "item changed or was removed; refresh the list",
                         "REQUEST" => "outbox protocol rejected the request",
+                        "UPLOAD_DISABLED" => {
+                            "Pi inbox is disabled; check the sender's --inbox option"
+                        }
+                        "EXISTS" => "a file with that name already exists in Pi inbox",
+                        "NAME" => "Pi rejected the filename",
+                        "SIZE" => "Pi rejected the file size",
+                        "INTEGRITY" => "Pi rejected the CRC32 or transfer length",
+                        "STORAGE" => "Pi failed to write to its inbox",
+                        "TIMEOUT" => "Pi inbox timed out",
                         _ => "unknown outbox error",
                     };
                     return Err(io::Error::other(reason));
@@ -218,6 +227,68 @@ pub(crate) fn receive(
     output.as_file().sync_all()?;
     output.persist_noclobber(&path).map_err(|e| e.error)?;
     Ok(path)
+}
+
+pub(crate) fn checksum(input: &mut impl Read, size: u64) -> io::Result<u32> {
+    let mut crc = crc32fast::Hasher::new();
+    let mut remaining = size;
+    let mut data = [0u8; 64 * 1024];
+    while remaining != 0 {
+        let limit = remaining.min(data.len() as u64) as usize;
+        input.read_exact(&mut data[..limit])?;
+        crc.update(&data[..limit]);
+        remaining -= limit as u64;
+    }
+    if input.read(&mut data[..1])? != 0 {
+        return Err(invalid("local file changed while reading it"));
+    }
+    Ok(crc.finalize())
+}
+
+pub(crate) fn upload(
+    port: &mut (impl Read + Write + ?Sized),
+    input: &mut impl Read,
+    name: &str,
+    size: u64,
+    crc: u32,
+    mut progress: impl FnMut(u64),
+) -> io::Result<()> {
+    if !name_valid(name) || size > MAX_SIZE {
+        return Err(invalid("invalid upload filename or size"));
+    }
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(name.len() * 2);
+    for byte in name.bytes() {
+        write!(&mut encoded, "{byte:02x}").unwrap();
+    }
+    let mut wire = Wire::send(port, &format!("PL3 PUT {size} {crc:08x} {encoded}\n"))?;
+    if wire.line()? != "READY" {
+        return Err(invalid("Pi did not accept the upload"));
+    }
+    let mut remaining = size;
+    let mut data = [0u8; 4096];
+    while remaining != 0 {
+        let limit = remaining.min(data.len() as u64) as usize;
+        input.read_exact(&mut data[..limit])?;
+        wire.inner.get_mut().write_all(&data[..limit])?;
+        if wire.line()? != "ACK" {
+            return Err(invalid("Pi did not accept the upload block"));
+        }
+        remaining -= limit as u64;
+        progress(size - remaining);
+    }
+    if input.read(&mut data[..1])? != 0 {
+        return Err(invalid(
+            "local file changed while sending it; upload not committed",
+        ));
+    }
+    wire.inner.get_mut().write_all(b"END\n")?;
+    if wire.line()? != "STORED" {
+        return Err(invalid(
+            "Pi storage was not confirmed; check the inbox before retrying",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_absent(path: &Path) -> io::Result<()> {
@@ -323,6 +394,48 @@ mod tests {
             port.sent,
             format!("PL3 GET {ID} 99000000 {crc:08x}\n").as_bytes()
         );
+    }
+
+    #[test]
+    fn upload_commits_only_after_all_blocks_are_acknowledged() {
+        let data = vec![b'x'; 5000];
+        let crc = checksum(&mut data.as_slice(), data.len() as u64).unwrap();
+        let mut m = mock(b"READY\nACK\nACK\nSTORED\n");
+        let mut sizes = vec![];
+        upload(
+            &mut m,
+            &mut data.as_slice(),
+            "자료.bin",
+            5000,
+            crc,
+            |bytes| sizes.push(bytes),
+        )
+        .unwrap();
+        assert_eq!(sizes, vec![4096, 5000]);
+        let index = m.written.iter().position(|b| *b == b'\n').unwrap() + 1;
+        assert_eq!(
+            &m.written[..index],
+            format!("PL3 PUT 5000 {crc:08x} ec9e90eba38c2e62696e\n").as_bytes()
+        );
+        assert_eq!(&m.written[index..index + data.len()], data);
+        assert_eq!(&m.written[index + data.len()..], b"END\n");
+    }
+
+    #[test]
+    fn upload_rejections_and_changed_source_do_not_commit() {
+        assert!(checksum(&mut b"abcd".as_slice(), 3).is_err());
+        for fixture in [
+            b"ERR UPLOAD_DISABLED\n".as_slice(),
+            b"READY\nERR STORAGE\n",
+            b"READY\nACK\n",
+        ] {
+            let mut m = mock(fixture);
+            assert!(upload(&mut m, &mut b"changed".as_slice(), "file", 3, 1, |_| {}).is_err());
+            assert!(!m.written.ends_with(b"END\n"));
+        }
+        let mut m = mock(b"READY\nACK\n");
+        assert!(upload(&mut m, &mut b"abc".as_slice(), "file", 3, 1, |_| {}).is_err());
+        assert!(m.written.ends_with(b"END\n")); // ACK isn't proof of storage.
     }
 
     #[test]

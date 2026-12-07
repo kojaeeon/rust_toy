@@ -7,7 +7,7 @@ mod protocol;
 #[cfg(windows)]
 mod windows;
 
-const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link --help";
+const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link --help";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -16,6 +16,7 @@ enum Command {
     Ping(String),
     Files(String),
     Receive { port: String, id: String },
+    Send { port: String, file: String },
 }
 
 fn parse(args: &[String]) -> Result<Command, &'static str> {
@@ -39,6 +40,14 @@ fn parse(args: &[String]) -> Result<Command, &'static str> {
             Ok(Command::Receive {
                 port: parse_port(port)?,
                 id,
+            })
+        }
+        [mode, flag, port, file_flag, file]
+            if mode == "send" && flag == "--port" && file_flag == "--file" && !file.is_empty() =>
+        {
+            Ok(Command::Send {
+                port: parse_port(port)?,
+                file: file.clone(),
             })
         }
         _ => Err("Invalid arguments"),

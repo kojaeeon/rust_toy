@@ -1,6 +1,6 @@
 use crate::{outbox, protocol, Command};
 use chrono::Local;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
 
 const BAUD: u32 = 115_200;
@@ -70,6 +70,7 @@ pub(crate) fn run(command: Command) -> u8 {
         }
         Command::Files(port) => outbox_command(&port, None),
         Command::Receive { port, id } => outbox_command(&port, Some(&id)),
+        Command::Send { port, file } => send_file(&port, file),
         Command::Help => unreachable!(),
     }
 }
@@ -204,6 +205,100 @@ fn outbox_command(port: &str, id: Option<&str>) -> u8 {
                 Err(io::Error::new(e.kind(), "파일이 저장되지 않았습니다"))
             }
         }
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{e}");
+            4
+        }
+    }
+}
+
+fn send_file(port: &str, file: String) -> u8 {
+    let result = (|| -> io::Result<()> {
+        if !io::stdin().is_terminal() {
+            return Err(io::Error::other("대화형 터미널에서 YES로 확인해야 합니다"));
+        }
+        use std::{fs::File, os::windows::fs::MetadataExt, path::Path};
+        let path = Path::new(&file).canonicalize()?;
+        let name = path
+            .file_name()
+            .and_then(|part| part.to_str())
+            .filter(|name| outbox::name_valid(name))
+            .ok_or_else(|| io::Error::other("지원하지 않는 파일명입니다"))?;
+        // Reject device paths and streaming sources; only ordinary disk files are sent.
+        let source_meta = std::fs::symlink_metadata(Path::new(&file))?;
+        if !source_meta.is_file() || source_meta.file_attributes() & 0x400 != 0 {
+            return Err(io::Error::other("일반 파일 하나를 선택하세요 (링크 제외)"));
+        }
+        let mut source = File::open(&path)?;
+        let size = source.metadata()?.len();
+        if size > outbox::MAX_SIZE {
+            return Err(io::Error::other("파일당 최대 99 MB까지 보낼 수 있습니다"));
+        }
+        println!("{} ({} B) → Pi inbox/{name} · {port}", path.display(), size);
+        print!("반출이 승인된 파일이면 YES를 입력하세요: ");
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if answer.trim() != "YES" {
+            println!("취소했습니다.");
+            return Ok(());
+        }
+
+        let start = Instant::now();
+        let mut last = start;
+        let mut sent = 0;
+        let mut progress_line = false;
+        let tty = io::stdout().is_terminal();
+        println!("[{}] 송신 시작: {name} ({size} B)", clock());
+        let result = (|| {
+            let crc = outbox::checksum(&mut source, size)?;
+            source.seek(SeekFrom::Start(0))?;
+            let mut serial = open_port(port)?;
+            serial.set_timeout(Duration::from_millis(750))?;
+            serial.clear(serialport::ClearBuffer::Input)?;
+            let sending = Instant::now();
+            outbox::upload(&mut *serial, &mut source, name, size, crc, |count| {
+                sent = count;
+                if count == size || last.elapsed() >= Duration::from_millis(250) {
+                    let rate = count as f64 / sending.elapsed().as_secs_f64().max(0.001) / 1024.0;
+                    if tty {
+                        print!("\r");
+                    }
+                    print!(
+                        "    {count} / {size} B ({}%) · {rate:.1} KiB/s       ",
+                        count * 100 / size.max(1)
+                    );
+                    if !tty {
+                        println!();
+                    }
+                    let _ = io::stdout().flush();
+                    progress_line = true;
+                    last = Instant::now();
+                }
+            })
+        })();
+        if tty && progress_line {
+            println!();
+        }
+        match result {
+            Ok(()) => println!(
+                "[{}] Pi 저장 완료: {name} ({:.1}초)",
+                clock(),
+                start.elapsed().as_secs_f64()
+            ),
+            Err(e) => {
+                eprintln!(
+                    "[{}] 저장 미확인: {sent} / {size} B ({:.1}초)",
+                    clock(),
+                    start.elapsed().as_secs_f64()
+                );
+                return Err(e);
+            }
+        }
+        Ok(())
     })();
     match result {
         Ok(()) => 0,
