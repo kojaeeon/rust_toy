@@ -6,6 +6,7 @@ use std::{
 };
 
 const MAX_META: usize = 26_000;
+const MAX_CONTEXT: usize = 1_000_000;
 const MAX_IMAGE: usize = 5 * 1024 * 1024;
 const MAX_REPLY: usize = 768 * 1024;
 const BLOCK: usize = 4096;
@@ -31,8 +32,15 @@ pub(crate) fn input(stdin: &mut impl BufRead) -> io::Result<Vec<u8>> {
         .and_then(Value::as_u64)
         .filter(|n| *n <= MAX_IMAGE as u64)
         .ok_or_else(invalid)? as usize;
+    let context = match value.get("context_size") {
+        None => 0,
+        Some(n) => n
+            .as_u64()
+            .filter(|n| *n > 0 && *n <= MAX_CONTEXT as u64)
+            .ok_or_else(invalid)? as usize,
+    };
     let old = meta.len();
-    meta.resize(old + size, 0);
+    meta.resize(old + context + size, 0);
     stdin.read_exact(&mut meta[old..])?;
     Ok(meta)
 }
@@ -222,6 +230,20 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn reads_context_and_current_image_without_consuming_cancel() {
+        let mut cursor = io::Cursor::new(b"{\"size\":3,\"context_size\":2}\n[]imgCANCEL\n");
+        let command = input(&mut cursor).unwrap();
+        assert!(command.ends_with(b"[]img"));
+        let mut remaining = String::new();
+        cursor.read_to_string(&mut remaining).unwrap();
+        assert_eq!(remaining, "CANCEL\n");
+        assert!(input(&mut io::Cursor::new(
+            b"{\"size\":0,\"context_size\":1000001}\n"
+        ))
+        .is_err());
+    }
+
     #[test]
     fn request_and_response_frames_are_bounded() {
         let payload = b"{\"goal\":\"hi\",\"model\":\"x/y\",\"mime\":null,\"size\":0}\n";

@@ -323,7 +323,7 @@ fn ai_command(mode: &str, port: &str) -> u8 {
     let result = (|| -> io::Result<()> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let mut body = Vec::new();
-        if mode == "ai-ask" {
+        if matches!(mode, "ai-ask" | "ai-ask-context") {
             if io::stdin().is_terminal() {
                 return Err(io::Error::other("AI 질답은 대시보드에서 실행하세요."));
             }
@@ -346,7 +346,11 @@ fn ai_command(mode: &str, port: &str) -> u8 {
         emit(json!({"type":"link"}));
         crate::ai::run(
             &mut *device,
-            mode,
+            if mode == "ai-ask-context" {
+                "ai-ask"
+            } else {
+                mode
+            },
             &body,
             || cancelled.load(Ordering::Acquire),
             emit,
