@@ -68,6 +68,7 @@ pub(crate) fn run(command: Command) -> u8 {
                 }
             }
         }
+        Command::Ai { mode, port } => ai_command(&mode, &port),
         Command::Files(port) => outbox_command(&port, None),
         Command::Receive { port, id } => outbox_command(&port, Some(&id)),
         Command::Send { port, file } => send_file(&port, file),
@@ -307,4 +308,53 @@ fn send_file(port: &str, file: String) -> u8 {
             4
         }
     }
+}
+
+fn ai_command(mode: &str, port: &str) -> u8 {
+    use serde_json::{json, Value};
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    fn emit(value: Value) {
+        println!("{value}");
+        let _ = io::stdout().flush();
+    }
+    let result = (|| -> io::Result<()> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut body = Vec::new();
+        if mode == "ai-ask" {
+            if io::stdin().is_terminal() {
+                return Err(io::Error::other("AI 질답은 대시보드에서 실행하세요."));
+            }
+            body = crate::ai::input(&mut io::stdin().lock())?;
+            let signal = Arc::clone(&cancelled);
+            std::thread::spawn(move || {
+                let mut pipe = io::stdin().lock();
+                let mut bytes = [0_u8; 7];
+                use std::io::Read;
+                if pipe.read_exact(&mut bytes).is_err() || &bytes == b"CANCEL\n" {
+                    signal.store(true, Ordering::Release);
+                }
+            });
+        }
+        let mut device = open_port(port).map_err(|_| {
+            io::Error::other("COM 포트를 열 수 없습니다. 포트 번호 또는 사용 중인지 확인하세요.")
+        })?;
+        device.clear(serialport::ClearBuffer::Input)?;
+        protocol::ping(&mut *device, REPLY_TIMEOUT).map_err(|e| io::Error::other(e.to_string()))?;
+        emit(json!({"type":"link"}));
+        crate::ai::run(
+            &mut *device,
+            mode,
+            &body,
+            || cancelled.load(Ordering::Acquire),
+            emit,
+        )
+    })();
+    if let Err(error) = result {
+        emit(json!({"type":"error","message":error.to_string()}));
+        return 4;
+    }
+    0
 }

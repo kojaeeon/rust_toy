@@ -1,19 +1,22 @@
 use std::{env, process::ExitCode};
 
 #[cfg(any(windows, test))]
+mod ai;
+#[cfg(any(windows, test))]
 mod outbox;
 #[cfg(any(windows, test))]
 mod protocol;
 #[cfg(windows)]
 mod windows;
 
-const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link --help";
+const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link ai-check|ai-models|ai-ask --port COM4\n  pico-link --help";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help,
     List,
     Ping(String),
+    Ai { mode: String, port: String },
     Files(String),
     Receive { port: String, id: String },
     Send { port: String, file: String },
@@ -24,6 +27,14 @@ fn parse(args: &[String]) -> Result<Command, &'static str> {
         [] => Ok(Command::Help),
         [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
         [mode] if mode == "list" => Ok(Command::List),
+        [mode, flag, port]
+            if matches!(mode.as_str(), "ai-check" | "ai-models" | "ai-ask") && flag == "--port" =>
+        {
+            Ok(Command::Ai {
+                mode: mode.clone(),
+                port: parse_port(port)?,
+            })
+        }
         [mode, flag, port] if mode == "ping" && flag == "--port" => {
             parse_port(port).map(Command::Ping)
         }

@@ -1,6 +1,6 @@
 [package]
 name = "pico-link"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Windows USB serial client for the Pico outbox"
 
@@ -8,6 +8,7 @@ description = "Windows USB serial client for the Pico outbox"
 crc32fast = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tempfile = "3"
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
 serialport = { version = "4.10", default-features = false }
