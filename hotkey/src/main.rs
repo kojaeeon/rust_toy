@@ -7,6 +7,8 @@
 #[cfg(any(windows, test))]
 mod config;
 #[cfg(any(windows, test))]
+mod clipboard;
+#[cfg(any(windows, test))]
 mod cli;
 #[cfg(any(windows, test))]
 mod notification;

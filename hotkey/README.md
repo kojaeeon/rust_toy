@@ -11,7 +11,7 @@
 | Ctrl+Alt+3 | Ctrl+Shift+F 전송 |
 
 `hotkeys.exe` 옆의 `hotkeys.toml`을 UTF-8로 편집·저장한 뒤 트레이의 **Reload settings**를 누르면
-재시작 없이 변경된 설정을 읽습니다. 각 항목에 `text`, `send`, `exe` 중 하나를 지정하세요.
+재시작 없이 변경된 설정을 읽습니다. 각 항목에 `text`, `send`, `exe`, `clipboard` 중 하나를 지정하세요.
 
 ```toml
 [[hotkeys]]
@@ -38,6 +38,21 @@ PageDown, Insert, Delete를 지정할 수 있습니다. Windows가 예약한 F12
 `text`와 `send`는 단축키를 놓으면 포커스가 있는 창에 입력합니다. 대기 중 창이 바뀌면 그 입력을
 취소합니다. Windows의 입력 권한 제한 때문에 일반 권한으로 실행한 Hotkeys는
 관리자 권한으로 실행 중인 앱에 입력을 보낼 수 없습니다.
+
+## 클립보드에 복사 (0.1.7)
+
+```toml
+[[hotkeys]]
+trigger = "Ctrl+Alt+C"
+clipboard = """
+SELECT *
+FROM MY_TABLE
+"""
+```
+
+단축키를 누르면 기존 클립보드 내용이 설정한 문구로 바뀝니다. 원하는 창에서
+직접 **Ctrl+V**로 붙여넣으세요. 자동 입력이나 붙여넣기는 하지 않습니다.
+한글과 여러 줄을 지원합니다. 클립보드가 잠겨 복사에 실패하면 경고음이 납니다.
 
 ## 일회성 CLI 실행 (0.1.6)
 

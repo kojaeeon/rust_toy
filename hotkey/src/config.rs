@@ -21,6 +21,7 @@ pub struct Chord {
 // 각 variant에 해당 동작이 필요로 하는 값만 보관한다.
 pub enum Action {
     Text(String),
+    Clipboard(String),
     Send(Chord),
     Launch(PathBuf),
     Group(Group),
@@ -79,6 +80,7 @@ pub struct Settings {
 struct Entry {
     trigger: String,
     text: Option<String>,
+    clipboard: Option<String>,
     send: Option<String>,
     exe: Option<PathBuf>,
 }
@@ -191,17 +193,23 @@ pub fn parse(source: &str) -> Result<Settings, String> {
     let mut bindings = Vec::with_capacity(config.hotkeys.len() + config.groups.len());
     for entry in config.hotkeys {
         let chord = register_trigger(&mut triggers, &entry.trigger)?;
-        // 각 트리거에는 입력 또는 프로그램 실행 중 한 동작만 연결한다.
-        let action = match (entry.text, entry.send, entry.exe) {
-            (Some(text), None, None) if !text.is_empty() => Action::Text(text),
-            (None, Some(keys), None) => Action::Send(parse_chord(&keys)?),
-            (None, None, Some(exe)) if is_exe_path(&exe) => Action::Launch(exe),
-            (None, None, Some(_)) => {
+        // 각 트리거에는 한 동작만 연결한다.
+        let action = match (entry.text, entry.send, entry.exe, entry.clipboard) {
+            (Some(text), None, None, None) if !text.is_empty() => Action::Text(text),
+            (None, Some(keys), None, None) => Action::Send(parse_chord(&keys)?),
+            (None, None, Some(exe), None) if is_exe_path(&exe) => Action::Launch(exe),
+            (None, None, Some(_), None) => {
                 return Err(format!("Set an .exe file path for {:?}.", entry.trigger));
+            }
+            (None, None, None, Some(text)) if !text.is_empty() && !text.contains('\0') => {
+                Action::Clipboard(text)
+            }
+            (None, None, None, Some(_)) => {
+                return Err(format!("Clipboard text for {:?} must be non-empty and contain no NUL.", entry.trigger));
             }
             _ => {
                 return Err(format!(
-                    "Set exactly one non-empty text, send, or exe for {:?}.",
+                    "Set exactly one non-empty text, send, exe, or clipboard for {:?}.",
                     entry.trigger
                 ))
             }
@@ -338,6 +346,22 @@ mod tests {
         .is_err());
         assert!(parse("[[hotkeys]]\ntrigger = 'F5'\ntext = 'x'").is_err());
         assert!(parse("[[hotkeys]]\ntrigger = 'Ctrl+F12'\ntext = 'x'").is_err());
+    }
+
+    #[test]
+    fn parses_clipboard_multiline_and_rejects_invalid_or_mixed_actions() {
+        let prefix = "[[hotkeys]]\ntrigger = 'Ctrl+Alt+C'\n";
+        let source = format!("{prefix}clipboard = \"한글 😀\\nSELECT * FROM T\"");
+        let settings = parse(&source).unwrap();
+        assert!(matches!(&settings.bindings[0].action, Action::Clipboard(text)
+            if text == "한글 😀\nSELECT * FROM T"));
+
+        for value in ["''", r#""before\u0000after""#] {
+            assert!(parse(&format!("{prefix}clipboard = {value}")).is_err());
+        }
+        for field in ["text", "send", "exe"] {
+            assert!(parse(&format!("{source}\n{field} = 'F5'")).is_err());
+        }
     }
 
     const GROUP: &str = r"

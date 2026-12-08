@@ -15,6 +15,11 @@ send = "F5"
 trigger = "Ctrl+Alt+3"
 send = "Ctrl+Shift+F"
 
+# 복사만 하고 붙여넣기는 직접 Ctrl+V로 합니다. 사용하려면 아래 주석을 해제하세요.
+# [[hotkeys]]
+# trigger = "Ctrl+Alt+C"
+# clipboard = "SELECT * FROM MY_TABLE"
+
 # Example: uncomment and edit the path to launch a portable app.
 # [[hotkeys]]
 # trigger = "Ctrl+Alt+4"

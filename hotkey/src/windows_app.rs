@@ -199,6 +199,11 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // EmptyClipboard는 이전 소유자에게 이 메시지를 동기적으로 보낼 수 있다.
+    // 즉시 데이터를 제공하므로 처리할 상태가 없다.
+    if message == WM_DESTROYCLIPBOARD {
+        return 0;
+    }
     let state_ptr = GetWindowLongPtrW(window, GWLP_USERDATA) as *mut State;
     // 창 생성·종료 중에는 상태 포인터가 비어 있을 수 있다. 기본 창 프로시저에 위임한다.
     let Some(state) = state_ptr.as_mut() else {
@@ -209,6 +214,12 @@ unsafe extern "system" fn window_proc(
             // 등록 ID는 1부터, Vec 인덱스는 0부터다. 잘못된 ID는 범위 검사로 걸러낸다.
             if state.paused { return 0; }
             if let Some(index) = state.hotkeys.index(wparam) {
+                if let Action::Clipboard(text) = &state.bindings[index].action {
+                    if crate::clipboard::copy(window, text).is_err() {
+                        MessageBeep(MB_ICONWARNING);
+                    }
+                    return 0;
+                }
                 if let Action::Launch(exe) = &state.bindings[index].action {
                     if let Err(error) = launch_command(exe, &state.config_path)
                         .and_then(|mut command| command.spawn())
@@ -623,7 +634,7 @@ unsafe fn send_action(action: &Action) -> bool {
                 events.push(input(key, 0, key_flags(key) | KEYEVENTF_KEYUP));
             }
         }
-        Action::Launch(_) | Action::Group(_) => return false,
+        Action::Clipboard(_) | Action::Launch(_) | Action::Group(_) => return false,
     }
     // 반환값은 실제로 큐에 추가된 이벤트 수다. 일부만 추가되어도 실패로 판단한다.
     SendInput(
