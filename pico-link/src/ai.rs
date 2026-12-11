@@ -5,7 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_META: usize = 26_000;
+// 20,000 Unicode chars can use up to six bytes each in JSON plus headers.
+const MAX_META: usize = 128_000;
 const MAX_CONTEXT: usize = 1_000_000;
 const MAX_IMAGE: usize = 5 * 1024 * 1024;
 const MAX_REPLY: usize = 768 * 1024;
@@ -242,6 +243,19 @@ mod tests {
             b"{\"size\":0,\"context_size\":1000001}\n"
         ))
         .is_err());
+    }
+
+    #[test]
+    fn reads_twenty_thousand_unicode_characters_and_bounds_meta() {
+        for unit in ["한", "😀", "\u{1}"] {
+            let goal = unit.repeat(20_000);
+            let mut meta = serde_json::to_vec(&json!({"goal": goal, "size": 0})).unwrap();
+            meta.push(b'\n');
+            assert_eq!(input(&mut io::Cursor::new(&meta)).unwrap(), meta);
+        }
+        let mut too_large = vec![b' '; MAX_META];
+        too_large.push(b'\n');
+        assert!(input(&mut io::Cursor::new(too_large)).is_err());
     }
 
     #[test]
