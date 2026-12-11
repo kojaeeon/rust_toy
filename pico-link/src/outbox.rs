@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const MAX_SIZE: u64 = 99_000_000;
+pub(crate) const MAX_SIZE: u64 = 200_000_000;
 const MAX_FILES: usize = 64;
 const MAX_LINE: usize = 256;
 const IDLE: Duration = Duration::from_secs(5);
@@ -71,7 +71,7 @@ fn parse_item(line: &str) -> io::Result<Item> {
     }
     let size: u64 = size.parse().map_err(|_| invalid("invalid file size"))?;
     if size > MAX_SIZE {
-        return Err(invalid("file exceeds 99 MB limit"));
+        return Err(invalid("file exceeds 200 MB limit"));
     }
     Ok(Item {
         id: id.into(),
@@ -350,16 +350,16 @@ mod tests {
     }
 
     #[test]
-    fn max_99_mb_is_accepted_and_streamed_and_one_extra_byte_rejected() {
+    fn max_200_mb_is_accepted_and_streamed_and_one_extra_byte_rejected() {
         let data = [b'x'; 100_000];
         let mut crc = crc32fast::Hasher::new();
-        for _ in 0..990 {
+        for _ in 0..2000 {
             crc.update(&data);
         }
         let crc = crc.finalize();
         let line = |size| format!("ITEM {ID} {size} {crc:08x} 2026-12-07T00:00:00+00:00 max.bin");
-        let entry = parse_item(&line(99_000_000)).unwrap();
-        assert!(parse_item(&line(99_000_001)).is_err());
+        let entry = parse_item(&line(200_000_000)).unwrap();
+        assert!(parse_item(&line(200_000_001)).is_err());
 
         struct Stream {
             reader: Box<dyn Read>,
@@ -378,8 +378,8 @@ mod tests {
                 Ok(())
             }
         }
-        let header = io::Cursor::new(format!("BEGIN 99000000 {crc:08x}\n").into_bytes());
-        let payload = io::repeat(b'x').take(99_000_000);
+        let header = io::Cursor::new(format!("BEGIN 200000000 {crc:08x}\n").into_bytes());
+        let payload = io::repeat(b'x').take(200_000_000);
         let reader = header.chain(payload).chain(b"END\n".as_slice());
         let mut port = Stream {
             reader: Box::new(reader),
@@ -388,11 +388,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut progress = 0;
         let path = receive(&mut port, &entry, tmp.path(), |count| progress = count).unwrap();
-        assert_eq!(path.metadata().unwrap().len(), 99_000_000);
-        assert_eq!(progress, 99_000_000);
+        assert_eq!(path.metadata().unwrap().len(), 200_000_000);
+        assert_eq!(progress, 200_000_000);
         assert_eq!(
             port.sent,
-            format!("PL3 GET {ID} 99000000 {crc:08x}\n").as_bytes()
+            format!("PL3 GET {ID} 200000000 {crc:08x}\n").as_bytes()
         );
     }
 

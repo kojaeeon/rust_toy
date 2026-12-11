@@ -236,7 +236,7 @@ fn send_file(port: &str, file: String) -> u8 {
         let mut source = File::open(&path)?;
         let size = source.metadata()?.len();
         if size > outbox::MAX_SIZE {
-            return Err(io::Error::other("파일당 최대 99 MB까지 보낼 수 있습니다"));
+            return Err(io::Error::other("파일당 최대 200 MB까지 보낼 수 있습니다"));
         }
         println!("{} ({} B) → Pi inbox/{name} · {port}", path.display(), size);
         print!("반출이 승인된 파일이면 YES를 입력하세요: ");

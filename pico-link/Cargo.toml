@@ -1,6 +1,6 @@
 [package]
 name = "pico-link"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2021"
 description = "Windows USB serial client for the Pico outbox"
 
