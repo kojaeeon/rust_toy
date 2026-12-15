@@ -21,6 +21,7 @@ pub struct Chord {
 // 각 variant에 해당 동작이 필요로 하는 값만 보관한다.
 pub enum Action {
     Text(String),
+    TypeKeys(String),
     Clipboard(String),
     Send(Chord),
     Launch(PathBuf),
@@ -80,6 +81,7 @@ pub struct Settings {
 struct Entry {
     trigger: String,
     text: Option<String>,
+    type_keys: Option<String>,
     clipboard: Option<String>,
     send: Option<String>,
     exe: Option<PathBuf>,
@@ -194,22 +196,30 @@ pub fn parse(source: &str) -> Result<Settings, String> {
     for entry in config.hotkeys {
         let chord = register_trigger(&mut triggers, &entry.trigger)?;
         // 각 트리거에는 한 동작만 연결한다.
-        let action = match (entry.text, entry.send, entry.exe, entry.clipboard) {
-            (Some(text), None, None, None) if !text.is_empty() => Action::Text(text),
-            (None, Some(keys), None, None) => Action::Send(parse_chord(&keys)?),
-            (None, None, Some(exe), None) if is_exe_path(&exe) => Action::Launch(exe),
-            (None, None, Some(_), None) => {
+        let action = match (entry.text, entry.send, entry.exe, entry.clipboard, entry.type_keys) {
+            (Some(text), None, None, None, None) if !text.is_empty() => Action::Text(text),
+            (None, Some(keys), None, None, None) => Action::Send(parse_chord(&keys)?),
+            (None, None, Some(exe), None, None) if is_exe_path(&exe) => Action::Launch(exe),
+            (None, None, Some(_), None, None) => {
                 return Err(format!("Set an .exe file path for {:?}.", entry.trigger));
             }
-            (None, None, None, Some(text)) if !text.is_empty() && !text.contains('\0') => {
+            (None, None, None, Some(text), None) if !text.is_empty() && !text.contains('\0') => {
                 Action::Clipboard(text)
             }
-            (None, None, None, Some(_)) => {
+            (None, None, None, Some(_), None) => {
                 return Err(format!("Clipboard text for {:?} must be non-empty and contain no NUL.", entry.trigger));
+            }
+            (None, None, None, None, Some(text))
+                if (1..=512).contains(&text.len()) && text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) =>
+            {
+                Action::TypeKeys(text)
+            }
+            (None, None, None, None, Some(_)) => {
+                return Err(format!("type_keys for {:?} needs 1–512 printable ASCII characters; use text or clipboard for other input.", entry.trigger));
             }
             _ => {
                 return Err(format!(
-                    "Set exactly one non-empty text, send, exe, or clipboard for {:?}.",
+                    "Set exactly one non-empty text, type_keys, send, exe, or clipboard for {:?}.",
                     entry.trigger
                 ))
             }
@@ -360,6 +370,23 @@ mod tests {
             assert!(parse(&format!("{prefix}clipboard = {value}")).is_err());
         }
         for field in ["text", "send", "exe"] {
+            assert!(parse(&format!("{source}\n{field} = 'F5'")).is_err());
+        }
+    }
+
+    #[test]
+    fn type_keys_accepts_printable_ascii_only_and_rejects_mixed_actions() {
+        let prefix = "[[hotkeys]]\ntrigger = 'Ctrl+Alt+9'\n";
+        let source = format!("{prefix}type_keys = 'SELECT * FROM T WHERE ID < 10'");
+        let settings = parse(&source).unwrap();
+        assert!(matches!(&settings.bindings[0].action, Action::TypeKeys(value)
+            if value == "SELECT * FROM T WHERE ID < 10"));
+        for value in ["''", "'한글'", r#""one\ntwo""#, r#""one\ttwo""#] {
+            assert!(parse(&format!("{prefix}type_keys = {value}")).is_err());
+        }
+        assert!(parse(&format!("{prefix}type_keys = '{}'", "a".repeat(512))).is_ok());
+        assert!(parse(&format!("{prefix}type_keys = '{}'", "a".repeat(513))).is_err());
+        for field in ["text", "send", "exe", "clipboard"] {
             assert!(parse(&format!("{source}\n{field} = 'F5'")).is_err());
         }
     }

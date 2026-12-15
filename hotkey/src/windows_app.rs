@@ -254,9 +254,10 @@ unsafe extern "system" fn window_proc(
                     KillTimer(window, SEND_TIMER);
                 } else if keys_released(binding.chord.key) {
                     // 물리 키가 모두 해제된 뒤 전송해야 사용자의 보조키 상태와 섞이지 않는다.
+                    let target = pending.target;
                     state.pending = None;
                     KillTimer(window, SEND_TIMER);
-                    if !send_action(&binding.action) {
+                    if !send_action(&binding.action, target) {
                         MessageBeep(MB_ICONWARNING);
                     }
                 }
@@ -608,7 +609,7 @@ fn input(key: u16, scan: u16, flags: u32) -> INPUT {
     }
 }
 
-unsafe fn send_action(action: &Action) -> bool {
+unsafe fn send_action(action: &Action, target: HWND) -> bool {
     // 입력 배열을 먼저 모두 구성한 뒤 순서대로 SendInput에 한 번 전달한다.
     let mut events = Vec::new();
     match action {
@@ -618,6 +619,38 @@ unsafe fn send_action(action: &Action) -> bool {
                 events.push(input(0, unit, KEYEVENTF_UNICODE));
                 events.push(input(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
             }
+        }
+        Action::TypeKeys(text) => {
+            // 포커스 창의 입력 스레드에서 사용 중인 자판을 기준으로 매핑한다.
+            let thread_id = GetWindowThreadProcessId(target, null_mut());
+            if thread_id == 0 {
+                return false;
+            }
+            let layout = GetKeyboardLayout(thread_id);
+            if layout.is_null() {
+                return false;
+            }
+            let caps_lock = GetKeyState(i32::from(VK_CAPITAL)) & 1 != 0;
+            let Some(typed) = type_key_events(text, caps_lock, |byte| {
+                let value = VkKeyScanExW(u16::from(byte), layout);
+                if value == -1 {
+                    return None;
+                }
+                let value = value as u16;
+                let modifiers = value >> 8;
+                // Shift만 허용한다. Ctrl/Alt 조합은 문자 대신 앱 명령을 실행할 수 있다.
+                if modifiers > 1 {
+                    return None;
+                }
+                let scan = MapVirtualKeyExW(u32::from(value & 0xff), MAPVK_VK_TO_VSC, layout);
+                if !(1..=0x7f).contains(&scan) {
+                    return None;
+                }
+                Some((scan as u16, modifiers == 1))
+            }) else {
+                return false;
+            };
+            events = typed;
         }
         Action::Send(chord) => {
             // 보조키 누름 → 주키 누름/해제 → 보조키 역순 해제. 반복자를 복제해 양방향으로 순회한다.
@@ -636,12 +669,65 @@ unsafe fn send_action(action: &Action) -> bool {
         }
         Action::Clipboard(_) | Action::Launch(_) | Action::Group(_) => return false,
     }
+    // 이벤트를 구성하는 동안 포커스가 바뀌었으면 더 이상 입력하지 않는다.
+    if GetForegroundWindow() != target {
+        return false;
+    }
     // 반환값은 실제로 큐에 추가된 이벤트 수다. 일부만 추가되어도 실패로 판단한다.
     SendInput(
         events.len() as u32,
         events.as_ptr(),
         size_of::<INPUT>() as i32,
     ) == events.len() as u32
+}
+
+fn type_key_events(
+    text: &str,
+    caps_lock: bool,
+    mut lookup: impl FnMut(u8) -> Option<(u16, bool)>,
+) -> Option<Vec<INPUT>> {
+    const LEFT_SHIFT_SCAN: u16 = 0x2a;
+    let mut events = Vec::with_capacity(text.len() * 4);
+    for byte in text.bytes() {
+        let (scan, upper_shift) = lookup(byte)?;
+        let shift = upper_shift ^ (caps_lock && byte.is_ascii_alphabetic());
+        if shift {
+            events.push(input(0, LEFT_SHIFT_SCAN, KEYEVENTF_SCANCODE));
+        }
+        events.push(input(0, scan, KEYEVENTF_SCANCODE));
+        events.push(input(0, scan, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP));
+        if shift {
+            events.push(input(0, LEFT_SHIFT_SCAN, KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP));
+        }
+    }
+    Some(events)
+}
+
+#[cfg(test)]
+mod type_keys_tests {
+    use super::*;
+
+    #[test]
+    fn queues_scancodes_in_order_with_shift_and_balanced_keyup() {
+        let lookup = |byte| match byte {
+            b'a' => Some((0x1e, false)),
+            b'<' => Some((0x33, true)),
+            _ => None,
+        };
+        let read = |events: Vec<INPUT>| {
+            events.into_iter().map(|event| {
+                let key = unsafe { event.Anonymous.ki };
+                assert_eq!(key.wVk, 0);
+                assert_eq!(key.dwFlags & !KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE);
+                (key.wScan, key.dwFlags & KEYEVENTF_KEYUP != 0)
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(read(type_key_events("a<", false, lookup).unwrap()),
+            [(0x1e, false), (0x1e, true), (0x2a, false), (0x33, false), (0x33, true), (0x2a, true)]);
+        assert_eq!(read(type_key_events("a", true, lookup).unwrap()),
+            [(0x2a, false), (0x1e, false), (0x1e, true), (0x2a, true)]);
+        assert!(type_key_events("a?", false, lookup).is_none());
+    }
 }
 
 // 방향키 등 Win32가 확장 키로 분류하는 가상 키에는 별도 플래그를 붙인다.

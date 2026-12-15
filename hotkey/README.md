@@ -11,7 +11,7 @@
 | Ctrl+Alt+3 | Ctrl+Shift+F 전송 |
 
 `hotkeys.exe` 옆의 `hotkeys.toml`을 UTF-8로 편집·저장한 뒤 트레이의 **Reload settings**를 누르면
-재시작 없이 변경된 설정을 읽습니다. 각 항목에 `text`, `send`, `exe`, `clipboard` 중 하나를 지정하세요.
+재시작 없이 변경된 설정을 읽습니다. 각 항목에 `text`, `type_keys`, `send`, `exe`, `clipboard` 중 하나를 지정하세요.
 
 ```toml
 [[hotkeys]]
@@ -35,7 +35,22 @@ PageDown, Insert, Delete를 지정할 수 있습니다. Windows가 예약한 F12
 쓸 수 없습니다. Windows나 다른 프로그램이 이미 트리거를 등록한 경우 시작 시
 해당 조합을 표시합니다.
 
-`text`와 `send`는 단축키를 놓으면 포커스가 있는 창에 입력합니다. 대기 중 창이 바뀌면 그 입력을
+스캔코드로 입력하려면 별도 항목에 `type_keys`를 설정하세요.
+
+```toml
+[[hotkeys]]
+trigger = "Ctrl+Alt+9"
+type_keys = "SELECT * FROM "
+```
+
+`type_keys`는 활성 창의 키보드 배열에 맞춰 각 키의 누름과 뗌을 보냅니다.
+영문 입력 모드에서 사용하세요. 한 줄의 영문·숫자·공백·ASCII 기호(최대 512자)만 지원하며,
+자판에서 Shift만으로 입력할 수 없는 문자가 있으면 전체 입력을 취소합니다.
+클립보드는 건드리지 않으며 Enter를 자동으로 누르지 않습니다.
+Windows의 합성 입력이므로 실제 USB 키보드로 인식되거나 프로그램의 입력 제한을 우회하지 않습니다.
+한글 또는 여러 줄을 넣으려면 `text`나 `clipboard`를 사용하세요.
+
+`text`, `type_keys`, `send`는 단축키를 놓으면 포커스가 있는 창에 입력합니다. 대기 중 창이 바뀌면 그 입력을
 취소합니다. Windows의 입력 권한 제한 때문에 일반 권한으로 실행한 Hotkeys는
 관리자 권한으로 실행 중인 앱에 입력을 보낼 수 없습니다.
 
