@@ -9,6 +9,8 @@ mod pipeline;
 #[cfg(any(windows, test))]
 mod protocol;
 #[cfg(any(windows, test))]
+mod signal;
+#[cfg(any(windows, test))]
 mod telegram;
 #[cfg(windows)]
 mod windows;

@@ -51,6 +51,7 @@ pub(crate) struct Pending {
 pub(crate) enum Operation {
     Notify(String),
     Status,
+    Signal(String),
     Reject,
 }
 
@@ -68,7 +69,7 @@ fn invalid() -> io::Error {
     )
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
@@ -201,6 +202,9 @@ pub(crate) fn poll(port: &mut (impl Read + Write + ?Sized)) -> io::Result<Poll> 
             .map(Operation::Notify)
             .unwrap_or(Operation::Reject),
         Some("status") if args.is_some_and(|args| args.is_empty()) => Operation::Status,
+        Some("signal") => crate::signal::decode_command(&body)
+            .map(Operation::Signal)
+            .unwrap_or(Operation::Reject),
         _ => Operation::Reject,
     };
     Ok(Poll::Command(Pending {
@@ -348,6 +352,16 @@ impl Store {
         if !valid_id(&pending.id) {
             return Err(invalid());
         }
+        // The immutable receipt itself is the durable dedup record. It can
+        // recover a lost ACK even after a crash between publication and reply,
+        // without recording signal content in the session ledger.
+        if matches!(pending.operation, Operation::Signal(_)) {
+            return Ok(Some(if apply(&pending.operation).is_ok() {
+                Ack::Ok
+            } else {
+                Ack::Failed
+            }));
+        }
         if let Some((_, ack)) = state.handled.get(&pending.id) {
             return Ok(Some(*ack));
         }
@@ -482,6 +496,66 @@ mod tests {
         ] {
             assert!(poll(&mut Serial::new(broken)).is_err());
         }
+    }
+
+    #[test]
+    fn signal_protocol_acks_only_a_durable_matching_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let pico_root = dir.path().join("PicoLink");
+        let store = Store::new(&pico_root.join("telegram"), "COM4");
+        let command = Poll::Command(pending("sig-1-12", Operation::Signal("ods.prepare".into())));
+        let mut wire = Serial::new(frame(
+            r#"{"id":"sig-1-12","op":"signal","args":{"kind":"ods.prepare"}}"#,
+        ));
+        assert_eq!(poll(&mut wire).unwrap(), command);
+        let Poll::Command(pending) = command else {
+            unreachable!()
+        };
+        let apply = |op: &Operation| {
+            let Operation::Signal(kind) = op else {
+                unreachable!()
+            };
+            crate::signal::store(&pico_root, &pending.id, kind)
+        };
+
+        let off = store.switch().unwrap();
+        assert_eq!(
+            store.process(off, &pending, |_| panic!("OFF")).unwrap(),
+            None
+        );
+        let receipt = pico_root.join("script-signals/sig-1-12.json");
+        assert!(!receipt.exists());
+        store.set_enabled(true).unwrap();
+        let switch = store.switch().unwrap();
+        assert_eq!(
+            store.process(switch, &pending, apply).unwrap(),
+            Some(Ack::Ok)
+        );
+        let bytes = fs::read(&receipt).unwrap();
+        let reopened = Store::new(&pico_root.join("telegram"), "COM4");
+        assert_eq!(
+            reopened.process(switch, &pending, apply).unwrap(),
+            Some(Ack::Ok)
+        );
+        let conflicting = Pending {
+            id: pending.id.clone(),
+            operation: Operation::Signal("ods.changed".into()),
+        };
+        assert_eq!(
+            reopened.process(switch, &conflicting, apply).unwrap(),
+            Some(Ack::Failed)
+        );
+        assert_eq!(fs::read(&receipt).unwrap(), bytes);
+        assert_eq!(
+            poll(&mut Serial::new(frame(
+                r#"{"id":"sig-1-12","op":"signal","args":{"kind":"ods.prepare","text":"other"}}"#
+            )))
+            .unwrap(),
+            Poll::Command(Pending {
+                id: pending.id.clone(),
+                operation: Operation::Reject
+            })
+        );
     }
 
     #[test]

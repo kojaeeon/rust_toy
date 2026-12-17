@@ -450,13 +450,12 @@ fn telegram_command_inner(mode: TelegramMode, port: &str) -> io::Result<()> {
         return Ok(());
     }
 
-    let dir = std::env::var_os("LOCALAPPDATA")
+    let pico_root = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| io::Error::other("LOCALAPPDATA 폴더를 확인할 수 없습니다."))?
-        .join("PicoLink")
-        .join("telegram");
-    let store = telegram::Store::new(&dir, port);
+        .join("PicoLink");
+    let store = telegram::Store::new(&pico_root.join("telegram"), port);
     match mode {
         TelegramMode::Status => {
             let status = store.switch()?;
@@ -508,6 +507,14 @@ fn telegram_command_inner(mode: TelegramMode, port: &str) -> io::Result<()> {
                         }
                         telegram::Poll::Command(pending) => {
                             let ack = store.process(switch, &pending, |operation| {
+                                if let telegram::Operation::Signal(kind) = operation {
+                                    let result =
+                                        crate::signal::store(&pico_root, &pending.id, kind);
+                                    if let Err(error) = &result {
+                                        eprintln!("작업 신호 접수 실패: {error}");
+                                    }
+                                    return result;
+                                }
                                 let mut output = io::stdout().lock();
                                 match operation {
                                     telegram::Operation::Notify(text) => {
@@ -517,7 +524,8 @@ fn telegram_command_inner(mode: TelegramMode, port: &str) -> io::Result<()> {
                                         output,
                                         "[텔레그램] PicoLink가 상태 확인에 응답했습니다."
                                     ),
-                                    telegram::Operation::Reject => unreachable!(),
+                                    telegram::Operation::Signal(_)
+                                    | telegram::Operation::Reject => unreachable!(),
                                 }?;
                                 output.flush()
                             })?;
