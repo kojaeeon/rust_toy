@@ -380,6 +380,20 @@ fn telegram_command_inner(mode: TelegramMode, port: &str) -> io::Result<()> {
     const POLL_INTERVAL: Duration = Duration::from_millis(2500);
     const MAX_BACKOFF: Duration = Duration::from_secs(15);
 
+    if mode == TelegramMode::Pipeline {
+        // Dashboard passes a complete bounded JSON document via a pipe.
+        // Do not infer consent for interactive or arbitrary messages from it.
+        if io::stdin().is_terminal() {
+            return Err(io::Error::other(
+                "파이프라인 알림 입력은 대시보드에서 전달하세요.",
+            ));
+        }
+        let body = crate::pipeline::read_body(&mut io::stdin().lock())?;
+        let mut serial = open_port(port)?;
+        serial.clear(serialport::ClearBuffer::Input)?;
+        return crate::pipeline::deliver(&mut *serial, &body, &mut io::stdout().lock());
+    }
+
     if matches!(mode, TelegramMode::Send | TelegramMode::Test) {
         if !io::stdin().is_terminal() {
             return Err(io::Error::other("대화형 터미널에서 YES로 확인해야 합니다"));
@@ -538,7 +552,7 @@ fn telegram_command_inner(mode: TelegramMode, port: &str) -> io::Result<()> {
                 std::thread::sleep(delay);
             }
         }
-        TelegramMode::Send | TelegramMode::Test => unreachable!(),
+        TelegramMode::Send | TelegramMode::Test | TelegramMode::Pipeline => unreachable!(),
     }
     Ok(())
 }

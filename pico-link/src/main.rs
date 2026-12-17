@@ -5,13 +5,15 @@ mod ai;
 #[cfg(any(windows, test))]
 mod outbox;
 #[cfg(any(windows, test))]
+mod pipeline;
+#[cfg(any(windows, test))]
 mod protocol;
 #[cfg(any(windows, test))]
 mod telegram;
 #[cfg(windows)]
 mod windows;
 
-const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link ai-check|ai-models|ai-ask|ai-ask-context --port COM4\n  pico-link telegram-status|telegram-on|telegram-off --port COM4\n  pico-link telegram-watch|telegram-poll --port COM4\n  pico-link telegram-send|telegram-test --port COM4\n  pico-link --help";
+const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link ai-check|ai-models|ai-ask|ai-ask-context --port COM4\n  pico-link telegram-status|telegram-on|telegram-off --port COM4\n  pico-link telegram-watch|telegram-poll --port COM4\n  pico-link telegram-send|telegram-test --port COM4\n  pico-link telegram-pipeline --port COM4  (JSON on stdin)\n  pico-link --help";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -34,6 +36,7 @@ enum TelegramMode {
     Poll,
     Send,
     Test,
+    Pipeline,
 }
 
 fn telegram_mode(mode: &str) -> Option<TelegramMode> {
@@ -45,6 +48,7 @@ fn telegram_mode(mode: &str) -> Option<TelegramMode> {
         "telegram-poll" => TelegramMode::Poll,
         "telegram-send" => TelegramMode::Send,
         "telegram-test" => TelegramMode::Test,
+        "telegram-pipeline" => TelegramMode::Pipeline,
         _ => return None,
     })
 }
@@ -211,6 +215,14 @@ mod tests {
                 port: "COM4".into()
             })
         );
+        assert_eq!(
+            parse(&args(&["telegram-pipeline", "--port", "com4"])),
+            Ok(Command::Telegram {
+                mode: TelegramMode::Pipeline,
+                port: "COM4".into()
+            })
+        );
+        assert!(parse(&args(&["telegram-pipeline", "--port", "COM4", "payload"])).is_err());
         assert!(parse(&args(&["telegram-on"])).is_err());
         assert!(parse(&args(&["telegram-run", "--port", "COM4"])).is_err());
         assert!(parse(&args(&["telegram-send", "--port", "COM4", "secret"])).is_err());
