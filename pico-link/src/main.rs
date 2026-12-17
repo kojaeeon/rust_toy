@@ -6,10 +6,12 @@ mod ai;
 mod outbox;
 #[cfg(any(windows, test))]
 mod protocol;
+#[cfg(any(windows, test))]
+mod telegram;
 #[cfg(windows)]
 mod windows;
 
-const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link ai-check|ai-models|ai-ask|ai-ask-context --port COM4\n  pico-link --help";
+const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link ai-check|ai-models|ai-ask|ai-ask-context --port COM4\n  pico-link telegram-status|telegram-on|telegram-off --port COM4\n  pico-link telegram-watch|telegram-poll --port COM4\n  pico-link telegram-send|telegram-test --port COM4\n  pico-link --help";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
@@ -17,9 +19,34 @@ enum Command {
     List,
     Ping(String),
     Ai { mode: String, port: String },
+    Telegram { mode: TelegramMode, port: String },
     Files(String),
     Receive { port: String, id: String },
     Send { port: String, file: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TelegramMode {
+    Status,
+    On,
+    Off,
+    Watch,
+    Poll,
+    Send,
+    Test,
+}
+
+fn telegram_mode(mode: &str) -> Option<TelegramMode> {
+    Some(match mode {
+        "telegram-status" => TelegramMode::Status,
+        "telegram-on" => TelegramMode::On,
+        "telegram-off" => TelegramMode::Off,
+        "telegram-watch" => TelegramMode::Watch,
+        "telegram-poll" => TelegramMode::Poll,
+        "telegram-send" => TelegramMode::Send,
+        "telegram-test" => TelegramMode::Test,
+        _ => return None,
+    })
 }
 
 fn parse(args: &[String]) -> Result<Command, &'static str> {
@@ -27,6 +54,13 @@ fn parse(args: &[String]) -> Result<Command, &'static str> {
         [] => Ok(Command::Help),
         [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
         [mode] if mode == "list" => Ok(Command::List),
+        [mode, flag, port] if flag == "--port" && mode.starts_with("telegram-") => {
+            Ok(Command::Telegram {
+                mode: telegram_mode(mode).ok_or("Unknown Telegram command")?,
+                port: parse_port(port)?,
+            })
+        }
+
         [mode, flag, port]
             if matches!(
                 mode.as_str(),
@@ -166,6 +200,20 @@ mod tests {
             "receive", "--port", "COM4", "--sha256", "anything"
         ]))
         .is_err());
+    }
+
+    #[test]
+    fn telegram_commands_require_explicit_com_and_take_no_content_on_command_line() {
+        assert_eq!(
+            parse(&args(&["telegram-watch", "--port", "com4"])),
+            Ok(Command::Telegram {
+                mode: TelegramMode::Watch,
+                port: "COM4".into()
+            })
+        );
+        assert!(parse(&args(&["telegram-on"])).is_err());
+        assert!(parse(&args(&["telegram-run", "--port", "COM4"])).is_err());
+        assert!(parse(&args(&["telegram-send", "--port", "COM4", "secret"])).is_err());
     }
 
     #[test]

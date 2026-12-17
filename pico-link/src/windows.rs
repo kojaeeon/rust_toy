@@ -1,4 +1,4 @@
-use crate::{outbox, protocol, Command};
+use crate::{outbox, protocol, telegram, Command, TelegramMode};
 use chrono::Local;
 use std::io::{self, IsTerminal, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant};
@@ -69,6 +69,7 @@ pub(crate) fn run(command: Command) -> u8 {
             }
         }
         Command::Ai { mode, port } => ai_command(&mode, &port),
+        Command::Telegram { mode, port } => telegram_command(mode, &port),
         Command::Files(port) => outbox_command(&port, None),
         Command::Receive { port, id } => outbox_command(&port, Some(&id)),
         Command::Send { port, file } => send_file(&port, file),
@@ -361,4 +362,183 @@ fn ai_command(mode: &str, port: &str) -> u8 {
         return 4;
     }
     0
+}
+
+fn telegram_command(mode: TelegramMode, port: &str) -> u8 {
+    match telegram_command_inner(mode, port) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("텔레그램: {error}");
+            4
+        }
+    }
+}
+
+fn telegram_command_inner(mode: TelegramMode, port: &str) -> io::Result<()> {
+    use std::{io::BufRead, path::PathBuf};
+
+    const POLL_INTERVAL: Duration = Duration::from_millis(2500);
+    const MAX_BACKOFF: Duration = Duration::from_secs(15);
+
+    if matches!(mode, TelegramMode::Send | TelegramMode::Test) {
+        if !io::stdin().is_terminal() {
+            return Err(io::Error::other("대화형 터미널에서 YES로 확인해야 합니다"));
+        }
+        let text = if mode == TelegramMode::Test {
+            "PicoLink 연결 테스트".to_string()
+        } else {
+            print!("등록된 텔레그램으로 보낼 문장: ");
+            io::stdout().flush()?;
+            let mut line = Vec::new();
+            use std::io::Read;
+            io::stdin()
+                .lock()
+                .take((telegram::MAX_BODY + 2) as u64)
+                .read_until(b'\n', &mut line)?;
+            if !line.ends_with(b"\n") {
+                return Err(io::Error::other("한 줄만 입력하세요 (최대 4096바이트)."));
+            }
+            String::from_utf8(line)
+                .map_err(io::Error::other)?
+                .trim_end_matches(['\r', '\n'])
+                .into()
+        };
+        let id = format!(
+            "m-{}-{}",
+            std::process::id(),
+            chrono::Utc::now()
+                .timestamp_nanos_opt()
+                .ok_or_else(|| io::Error::other("현재 시각을 확인하세요."))?
+        );
+        let body = telegram::send_body(&id, &text)?;
+        println!(
+            "등록된 텔레그램으로 보냅니다: {:?}",
+            telegram::safe_console_text(&text)
+        );
+        print!("보내려면 YES: ");
+        io::stdout().flush()?;
+        let mut confirm = String::new();
+        io::stdin().read_line(&mut confirm)?;
+        if confirm.trim() != "YES" {
+            println!("취소했습니다.");
+            return Ok(());
+        }
+        let mut serial = open_port(port)?;
+        serial.clear(serialport::ClearBuffer::Input)?;
+        telegram::send(&mut *serial, &body).map_err(|error| {
+            io::Error::other(format!(
+                "{error} · Pi 접수 미확인 ({id}), 재전송 전에 Pi 웹에서 확인하세요."
+            ))
+        })?;
+        println!(
+            "Pi가 접수했습니다 (QUEUED, {id}). 텔레그램 발송 완료 여부는 Pi 웹에서 확인하세요."
+        );
+        return Ok(());
+    }
+
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("LOCALAPPDATA 폴더를 확인할 수 없습니다."))?
+        .join("PicoLink")
+        .join("telegram");
+    let store = telegram::Store::new(&dir, port);
+    match mode {
+        TelegramMode::Status => {
+            let status = store.switch()?;
+            println!(
+                "{port} PC 명령 수신: {} (로컬 설정; Pi 중계 상태와 별개)",
+                if status.enabled { "ON" } else { "OFF" }
+            );
+        }
+        TelegramMode::On | TelegramMode::Off => {
+            let enabled = mode == TelegramMode::On;
+            store.set_enabled(enabled)?;
+            println!(
+                "{port} PC 명령 수신: {}",
+                if enabled {
+                    "ON (수신하려면 telegram-watch 실행)"
+                } else {
+                    "OFF"
+                }
+            );
+        }
+        TelegramMode::Watch | TelegramMode::Poll => {
+            let watch = mode == TelegramMode::Watch;
+            if watch {
+                println!("{port} 텔레그램 폴링 (Ctrl+C 종료; 로컬 OFF 시 자동 종료)");
+            }
+            let mut delay = POLL_INTERVAL;
+            let mut prev_problem = None;
+            loop {
+                let switch = store.switch()?;
+                if !switch.enabled {
+                    println!("{port} PC 명령 수신이 OFF입니다.");
+                    break;
+                }
+                let result = (|| -> io::Result<()> {
+                    // Release the exclusive Windows COM handle before sleeping, so
+                    // file and AI operations still have an opportunity to open it.
+                    let mut serial = open_port(port)?;
+                    serial.clear(serialport::ClearBuffer::Input)?;
+                    match telegram::poll(&mut *serial)? {
+                        telegram::Poll::Empty => {
+                            if !watch {
+                                println!("대기 명령 없음.");
+                            }
+                        }
+                        telegram::Poll::Off => {
+                            if !watch {
+                                println!("Pi 텔레그램 중계가 OFF입니다.");
+                            }
+                        }
+                        telegram::Poll::Command(pending) => {
+                            let ack = store.process(switch, &pending, |operation| {
+                                let mut output = io::stdout().lock();
+                                match operation {
+                                    telegram::Operation::Notify(text) => {
+                                        writeln!(output, "[텔레그램 알림] {text}")
+                                    }
+                                    telegram::Operation::Status => writeln!(
+                                        output,
+                                        "[텔레그램] PicoLink가 상태 확인에 응답했습니다."
+                                    ),
+                                    telegram::Operation::Reject => unreachable!(),
+                                }?;
+                                output.flush()
+                            })?;
+                            let Some(ack) = ack else {
+                                // A local OFF or OFF→ON landed after POLL. This
+                                // already-in-flight command must not run later.
+                                telegram::ack(&mut *serial, &pending.id, telegram::Ack::Rejected)?;
+                                return Ok(());
+                            };
+                            telegram::ack(&mut *serial, &pending.id, ack)?;
+                        }
+                    }
+                    Ok(())
+                })();
+                if !watch {
+                    return result;
+                }
+                match result {
+                    Ok(()) => {
+                        delay = POLL_INTERVAL;
+                        prev_problem = None;
+                    }
+                    Err(error) => {
+                        let problem = error.to_string();
+                        if prev_problem.as_ref() != Some(&problem) {
+                            eprintln!("{port} 확인 지연: {problem}");
+                        }
+                        prev_problem = Some(problem);
+                        delay = (delay * 2).min(MAX_BACKOFF);
+                    }
+                }
+                std::thread::sleep(delay);
+            }
+        }
+        TelegramMode::Send | TelegramMode::Test => unreachable!(),
+    }
+    Ok(())
 }

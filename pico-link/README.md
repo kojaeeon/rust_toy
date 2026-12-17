@@ -1,9 +1,9 @@
-# pico-link 0.5.3 · Windows x64
+# pico-link 0.6.0 · Windows x64
 
 Pico 2 W를 거쳐 Windows와 라즈베리파이 사이에서 파일을 한 건씩 수동으로 주고받는 로컬 CLI입니다. Pico USB의 데이터 COM만 사용합니다. 예전 포트 목록과 PING/PONG도 그대로입니다.
 
-- [Windows x64 포터블 ZIP](https://raw.githubusercontent.com/kojaeeon/move/main/portable/pico-link/pico-link-0.5.3-windows-x64.zip)
-- [ZIP 무결성 확인용 체크섬](https://raw.githubusercontent.com/kojaeeon/move/main/portable/pico-link/pico-link-0.5.3-windows-x64.zip.sha256)
+- [이전 0.5.3 Windows x64 포터블 ZIP](https://raw.githubusercontent.com/kojaeeon/move/main/portable/pico-link/pico-link-0.5.3-windows-x64.zip)
+- [이전 0.5.3 ZIP 체크섬](https://raw.githubusercontent.com/kojaeeon/move/main/portable/pico-link/pico-link-0.5.3-windows-x64.zip.sha256)
 - [Pi 송신기 및 Pico 펌웨어 설치 안내](https://github.com/kojaeeon/kja_pi/blob/main/docs/pico-firmware.md#파일당-200-mb로-업데이트-picolink-053)
 
 ## 사용 순서
@@ -75,3 +75,24 @@ Pi의 COM AI 접수는 기본 비활성이며, 전용 승인 환경에서만 활
 이미지 한 장만 별도로 전송합니다. 맥락 전송은 대시보드, Pi 서비스,
 Pico의 `usb_outbox.py` 업데이트가 필요합니다. 기존 파일 송수신과
 단발 `ai-ask`는 그대로 사용할 수 있습니다.
+
+## PL5 · 텔레그램 중계
+
+**기존 데이터 COM만** 사용합니다. Pi 웹에서 중계를 연결·활성화해야 송수신할 수 있습니다. Windows는 Telegram에 직접 접속하지 않습니다.
+
+~~~powershell
+.\pico-link.exe telegram-status --port COM4
+.\pico-link.exe telegram-test --port COM4
+.\pico-link.exe telegram-send --port COM4
+.\pico-link.exe telegram-on --port COM4
+.\pico-link.exe telegram-watch --port COM4
+# 다른 터미널에서 즉시 로컬 명령 수신을 끄려면:
+.\pico-link.exe telegram-off --port COM4
+~~~
+
+- 로컬 PC 명령 수신은 **기본 OFF**이며, 사용자와 COM 포트별로 설정을 저장합니다. `telegram-on`은 수신만 허용하고 자동 실행이나 부팅 등록은 하지 않습니다. `telegram-watch`를 별도로 실행하거나 `telegram-poll`로 한 번 확인하세요.
+- `telegram-watch`는 앞에서 실행되는 명령입니다. Ctrl+C는 감시 프로그램만 종료하고 설정을 바꾸지 않습니다. 다른 터미널에서 `telegram-off`를 실행하면 앞서 읽은 명령도 처리 직전에 차단하고 감시는 다음 확인 때 종료합니다.
+- 감시는 COM 핸들을 조회/응답 중에만 열며, 대기 중에는 닫습니다. 같은 COM을 파일 및 AI가 사용 중이면 기다렸다 다시 조회합니다. 다른 프로그램에서 COM 사용 중 오류가 나면 잠시 후 다시 시도하거나 감시를 먼저 종료하세요.
+- `telegram-send`는 입력한 한 줄, `telegram-test`는 고정 테스트 알림만 `YES` 확인 후 Pi로 보냅니다. 로컬 수신 OFF여도 송신할 수 있지만 Pi 웹 중계는 켜져 있어야 합니다. `QUEUED`는 Pi 접수이며 텔레그램 발송 완료가 아닙니다.
+- 수신은 일반 텍스트 알림과 고정 상태 확인만 지원합니다. 임의 명령, 키보드/마우스 제어, 파일, 화면이나 기기 상태 수집은 이 경로에 없습니다. 명령 ID와 처리 결과만 `%LOCALAPPDATA%\PicoLink\telegram`에 저장하며, 본문·봇 토큰은 저장하지 않습니다. ACK가 끊겨 재전달돼도 같은 ID를 다시 처리하지 않습니다.
+- 중계를 끈 동안 Pi가 버린 대기 명령은 되살리지 않습니다. Windows에서만 꺼 둔 경우에는 Pi 전체 중계 상태가 바뀌지 않습니다.
