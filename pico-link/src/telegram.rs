@@ -76,7 +76,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn read_until_size(
+pub(crate) fn read_until_size(
     port: &mut (impl Read + ?Sized),
     mut output: &mut [u8],
     deadline: Instant,
@@ -107,7 +107,7 @@ fn read_until_size(
     Ok(())
 }
 
-fn read_line(port: &mut (impl Read + ?Sized), deadline: Instant) -> io::Result<String> {
+pub(crate) fn read_line(port: &mut (impl Read + ?Sized), deadline: Instant) -> io::Result<String> {
     let mut output = Vec::new();
     loop {
         let mut byte = [0];
@@ -122,7 +122,7 @@ fn read_line(port: &mut (impl Read + ?Sized), deadline: Instant) -> io::Result<S
     }
 }
 
-fn reply_error(reply: &str) -> io::Error {
+pub(crate) fn reply_error(reply: &str) -> io::Error {
     if let Some(code) = reply.strip_prefix("ERR ").filter(|code| valid_id(code)) {
         io::Error::other(format!("PL5 ERR {code}"))
     } else {
@@ -150,10 +150,18 @@ pub(crate) fn send_body(id: &str, text: &str) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn send(port: &mut (impl Read + Write + ?Sized), body: &[u8]) -> io::Result<()> {
+    send_frame(port, body, "SEND")
+}
+
+pub(crate) fn send_chat(port: &mut (impl Read + Write + ?Sized), body: &[u8]) -> io::Result<()> {
+    send_frame(port, body, "CHAT_SEND")
+}
+
+fn send_frame(port: &mut (impl Read + Write + ?Sized), body: &[u8], verb: &str) -> io::Result<()> {
     if !(1..=MAX_BODY).contains(&body.len()) {
         return Err(invalid());
     }
-    writeln!(port, "PL5 SEND {}", body.len())?;
+    writeln!(port, "PL5 {verb} {}", body.len())?;
     let ready = read_line(port, Instant::now() + CHECK_TIMEOUT)?;
     if ready != "READY" {
         return Err(reply_error(&ready));
