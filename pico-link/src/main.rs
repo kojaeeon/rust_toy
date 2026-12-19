@@ -17,11 +17,13 @@ mod telegram;
 #[cfg(windows)]
 mod windows;
 
-const HELP: &str = "pico-link (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link ai-check|ai-models|ai-ask|ai-ask-context --port COM4\n  pico-link telegram-status|telegram-on|telegram-off --port COM4\n  pico-link telegram-watch|telegram-poll --port COM4\n  pico-link telegram-send|telegram-test --port COM4\n  pico-link telegram-pipeline --port COM4  (JSON on stdin)\n  pico-link telegram-history --port COM4\n  pico-link telegram-chat-send --port COM4  (JSON on stdin)\n  pico-link --help";
+const VERSION_LINE: &str = concat!("pico-link ", env!("CARGO_PKG_VERSION"));
+const HELP: &str = concat!("pico-link ", env!("CARGO_PKG_VERSION"), " (Windows Pico outbox)\n\nUSAGE:\n  pico-link list\n  pico-link ping --port COM3\n  pico-link files --port COM4\n  pico-link receive --port COM4 --id <file ID>\n  pico-link send --port COM4 --file <file>\n  pico-link ai-check|ai-models|ai-ask|ai-ask-context --port COM4\n  pico-link telegram-status|telegram-on|telegram-off --port COM4\n  pico-link telegram-watch|telegram-poll --port COM4\n  pico-link telegram-send|telegram-test --port COM4\n  pico-link telegram-pipeline --port COM4  (JSON on stdin)\n  pico-link telegram-history --port COM4\n  pico-link telegram-chat-send --port COM4  (JSON on stdin)\n  pico-link --version\n  pico-link --help");
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help,
+    Version,
     List,
     Ping(String),
     Ai { mode: String, port: String },
@@ -65,6 +67,7 @@ fn parse(args: &[String]) -> Result<Command, &'static str> {
     match args {
         [] => Ok(Command::Help),
         [flag] if flag == "--help" || flag == "-h" => Ok(Command::Help),
+        [flag] if flag == "--version" || flag == "-V" => Ok(Command::Version),
         [mode] if mode == "list" => Ok(Command::List),
         [mode, flag, port] if flag == "--port" && mode.starts_with("telegram-") => {
             Ok(Command::Telegram {
@@ -152,6 +155,10 @@ fn main() -> ExitCode {
             println!("{HELP}");
             ExitCode::SUCCESS
         }
+        Ok(Command::Version) => {
+            println!("{VERSION_LINE}");
+            ExitCode::SUCCESS
+        }
         Ok(command) => run(command),
         Err(error) => {
             eprintln!("{error}\n\n{HELP}");
@@ -177,6 +184,16 @@ mod tests {
 
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn help_and_version_use_the_package_version() {
+        assert_eq!(parse(&[]), Ok(Command::Help));
+        assert_eq!(parse(&args(&["--help"])), Ok(Command::Help));
+        assert_eq!(parse(&args(&["--version"])), Ok(Command::Version));
+        assert_eq!(parse(&args(&["-V"])), Ok(Command::Version));
+        assert!(HELP.lines().next().unwrap().starts_with(VERSION_LINE));
+        assert!(HELP.contains("pico-link --version"));
     }
 
     #[test]

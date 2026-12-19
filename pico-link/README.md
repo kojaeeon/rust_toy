@@ -1,4 +1,4 @@
-# pico-link 0.6.4 · Windows x64
+# pico-link 0.6.5 · Windows x64
 
 Pico 2 W를 거쳐 Windows와 라즈베리파이 사이에서 파일을 한 건씩 수동으로 주고받는 로컬 CLI입니다. Pico USB의 데이터 COM만 사용합니다. 예전 포트 목록과 PING/PONG도 그대로입니다.
 
@@ -130,3 +130,7 @@ Pico의 `usb_outbox.py` 업데이트가 필요합니다. 기존 파일 송수신
 PC → Pi 파일 송신(PL3 PUT)과 AI 요청(PL4 ASK)의 ACK 간격을 64 KiB로 맞춥니다. Pi → PC 파일 수신 규약, CRC32, 파일당 200 MB 제한은 그대로입니다. Windows의 USB 포트에는 계속 최대 4 KiB씩 나눠 씁니다.
 
 **64 KiB 규격인 Pico의 `usb_outbox.py`와 Pi의 전송 서비스가 함께 필요합니다.** 4 KiB 규격을 쓰는 장치에는 0.6.3을 유지하세요. 양쪽 규격이 다르면 전송이 멈출 수 있습니다. 새 EXE 적용 전에 테스트용 파일로 확인하세요. 실물 전송 속도는 별도 측정이 필요합니다.
+
+## 0.6.5 · 실행 파일 버전 확인
+
+`pico-link.exe --help` 첫 줄과 `pico-link.exe --version`에 Cargo 패키지 버전을 표시합니다. 파일 전송·AI·텔레그램 규격은 0.6.4와 동일합니다.

@@ -73,7 +73,7 @@ pub(crate) fn run(command: Command) -> u8 {
         Command::Files(port) => outbox_command(&port, None),
         Command::Receive { port, id } => outbox_command(&port, Some(&id)),
         Command::Send { port, file } => send_file(&port, file),
-        Command::Help => unreachable!(),
+        Command::Help | Command::Version => unreachable!(),
     }
 }
 
