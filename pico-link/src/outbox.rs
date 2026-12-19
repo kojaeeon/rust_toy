@@ -4,6 +4,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::protocol::{write_upload_block, UPLOAD_BLOCK};
+
 pub(crate) const MAX_SIZE: u64 = 200_000_000;
 const MAX_FILES: usize = 64;
 const MAX_LINE: usize = 256;
@@ -266,11 +268,11 @@ pub(crate) fn upload(
         return Err(invalid("Pi did not accept the upload"));
     }
     let mut remaining = size;
-    let mut data = [0u8; 4096];
+    let mut data = vec![0u8; UPLOAD_BLOCK];
     while remaining != 0 {
         let limit = remaining.min(data.len() as u64) as usize;
         input.read_exact(&mut data[..limit])?;
-        wire.inner.get_mut().write_all(&data[..limit])?;
+        write_upload_block(wire.inner.get_mut(), &data[..limit])?;
         if wire.line()? != "ACK" {
             return Err(invalid("Pi did not accept the upload block"));
         }
@@ -400,7 +402,7 @@ mod tests {
     fn upload_commits_only_after_all_blocks_are_acknowledged() {
         let data = vec![b'x'; 5000];
         let crc = checksum(&mut data.as_slice(), data.len() as u64).unwrap();
-        let mut m = mock(b"READY\nACK\nACK\nSTORED\n");
+        let mut m = mock(b"READY\nACK\nSTORED\n");
         let mut sizes = vec![];
         upload(
             &mut m,
@@ -411,7 +413,7 @@ mod tests {
             |bytes| sizes.push(bytes),
         )
         .unwrap();
-        assert_eq!(sizes, vec![4096, 5000]);
+        assert_eq!(sizes, vec![5000]);
         let index = m.written.iter().position(|b| *b == b'\n').unwrap() + 1;
         assert_eq!(
             &m.written[..index],
@@ -419,6 +421,25 @@ mod tests {
         );
         assert_eq!(&m.written[index..index + data.len()], data);
         assert_eq!(&m.written[index + data.len()..], b"END\n");
+    }
+
+    #[test]
+    fn upload_acks_at_64_kib_boundaries() {
+        for size in [0, 1, 4097, 65_535, 65_536, 65_537, 131_072, 131_073] {
+            let data = vec![0xa7; size];
+            let mut reply = b"READY\n".to_vec();
+            for _ in 0..size.div_ceil(65_536) {
+                reply.extend_from_slice(b"ACK\n");
+            }
+            reply.extend_from_slice(b"STORED\n");
+            let mut m = mock(&reply);
+            let mut progress = vec![];
+            upload(&mut m, &mut data.as_slice(), "sample.bin", size as u64, 1, |n| progress.push(n)).unwrap();
+            let expected: Vec<u64> = (1..=size.div_ceil(65_536))
+                .map(|n| size.min(n * 65_536) as u64).collect();
+            assert_eq!(progress, expected, "size {size}");
+            assert!(m.written.ends_with(b"END\n"));
+        }
     }
 
     #[test]

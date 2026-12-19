@@ -1,6 +1,18 @@
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};
 
+// PL3 PUT and PL4 ASK match the current Pico firmware and Pi peer.
+// Keep individual Windows serial writes small; ACK only at wire block boundaries.
+pub(crate) const UPLOAD_BLOCK: usize = 64 * 1024;
+const SERIAL_WRITE_CHUNK: usize = 4 * 1024;
+
+pub(crate) fn write_upload_block(port: &mut (impl Write + ?Sized), block: &[u8]) -> io::Result<()> {
+    for chunk in block.chunks(SERIAL_WRITE_CHUNK) {
+        port.write_all(chunk)?;
+    }
+    Ok(())
+}
+
 const REQUEST: &[u8] = b"PING\n";
 const MAX_REPLY: usize = 32;
 

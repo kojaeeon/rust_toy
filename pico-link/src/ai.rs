@@ -10,7 +10,7 @@ const MAX_META: usize = 128_000;
 const MAX_CONTEXT: usize = 1_000_000;
 const MAX_IMAGE: usize = 5 * 1024 * 1024;
 const MAX_REPLY: usize = 768 * 1024;
-const BLOCK: usize = 4096;
+use crate::protocol::{write_upload_block, UPLOAD_BLOCK};
 
 fn invalid() -> io::Error {
     io::Error::new(
@@ -142,17 +142,17 @@ pub(crate) fn run(
     if mode == "ai-ask" {
         validate(&line(port, 6, |_| Ok(()))?, b"READY")?;
         let meta_bytes = body.iter().position(|&c| c == b'\n').ok_or_else(invalid)? + 1;
-        for (i, chunk) in body.chunks(BLOCK).enumerate() {
+        for (i, chunk) in body.chunks(UPLOAD_BLOCK).enumerate() {
             if cancelled() {
                 // Device aborts the incomplete frame on DTR close; no API
                 // call can start until the explicit finish byte below.
                 event(json!({"type":"cancelled"}));
                 return Ok(());
             }
-            port.write_all(chunk)?;
+            write_upload_block(port, chunk)?;
             validate(&line(port, 6, |_| Ok(()))?, b"ACK")?;
             event(
-                json!({"type":"progress","sent":((i*BLOCK+chunk.len()).saturating_sub(meta_bytes))}),
+                json!({"type":"progress","sent":((i*UPLOAD_BLOCK+chunk.len()).saturating_sub(meta_bytes))}),
             );
         }
         if cancelled() {
@@ -282,6 +282,22 @@ mod tests {
         assert_eq!(events.last().unwrap()["text"], "hello");
         assert!(input(&mut io::Cursor::new(b"{\"size\":5242881}\n")).is_err());
     }
+    #[test]
+    fn ai_ask_matches_64_kib_ack_boundaries() {
+        let mut payload = b"{}\n".to_vec();
+        payload.resize(65_537, b'x');
+        let reply = b"READY\nACK\nACK\nWORK\nJSON 13\n{\"text\":\"ok\"}";
+        let mut dev = Device(io::Cursor::new(reply.to_vec()), vec![]);
+        let mut progress = vec![];
+        run(&mut dev, "ai-ask", &payload, || false, |event| {
+            if event["type"] == "progress" {
+                progress.push(event["sent"].as_u64().unwrap());
+            }
+        }).unwrap();
+        assert_eq!(progress, [65_533, 65_534]);
+        assert_eq!(dev.1, [b"PL4 ASK 65537\n".as_slice(), &payload, b"F"].concat());
+    }
+
     #[test]
     fn early_cancel_does_not_commit() {
         let mut dev = Device(io::Cursor::new(b"READY\n".to_vec()), vec![]);
