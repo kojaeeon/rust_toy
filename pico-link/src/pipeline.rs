@@ -99,7 +99,7 @@ pub(crate) fn read_body(input: &mut impl Read) -> io::Result<Vec<u8>> {
         Request::Test(Test { id, test: true }) => crate::telegram::send_body(&id, TEST_TEXT),
         Request::Notification(n) if valid_name(&n.name) && valid_time(&n.start_kst) => {
             let text = format!(
-                "이름: {}\n실행 시각: {}\n상태: {}",
+                "📢 이름: {}\n실행 시각: {}\n상태: {}",
                 n.name,
                 n.start_kst,
                 n.status.label()
@@ -142,7 +142,7 @@ mod tests {
                 body(&input.to_string()).unwrap(),
                 json!({
                     "id":"ado-42",
-                    "text":format!("이름: 배포 검증\n실행 시각: 2028-02-29 15:04:01\n상태: {label}")
+                    "text":format!("📢 이름: 배포 검증\n실행 시각: 2028-02-29 15:04:01\n상태: {label}")
                 })
             );
         }
